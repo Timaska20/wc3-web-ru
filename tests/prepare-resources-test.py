@@ -69,7 +69,8 @@ class ShellTest(unittest.TestCase):
             (self.project / directory).mkdir(parents=True)
         for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'tools/casc-extract/wc3casc.cpp']:
             shutil.copy2(ROOT / rel, self.project / rel)
-        (self.project / 'tools/casc-extract/extract-names.txt').write_text('dummy only\n')
+        (self.project / 'tools/casc-extract/extract-names.txt').write_text(
+            'dummy only\nwar3.w3mod:_locales\\enus.w3mod:ui\\test-enus.txt\n')
         self.install = self.root / 'Warcraft III synthetic'
         (self.install / 'Data').mkdir(parents=True)
         (self.install / '.build.info').write_text('fake, not game data')
@@ -93,6 +94,7 @@ out="$4/war3.w3mod"
 mkdir -p "$out/ui/framedef/glue" "$out/campaign/classic/roc" "$out/maps"
 printf synthetic > "$out/ui/framedef/framedef.toc"
 printf synthetic > "$out/ui/framedef/glue/battlenetmain.fdf"
+if [ "${WC3_TEST_NO_STRINGS:-0}" != 1 ]; then printf synthetic > "$out/ui/framedef/globalstrings.fdf"; fi
 if [ "${WC3_TEST_PARTIAL:-0}" != 1 ]; then printf synthetic > "$out/campaign/classic/roc/human01.w3m"; fi
 printf synthetic > "$out/maps/test.w3m"
 printf 'extract-list done: ok=4 fail=0\\n'
@@ -138,11 +140,26 @@ printf 'extract-list done: ok=4 fail=0\\n'
         self.assertNotEqual(invalid.returncode, 0)
         self.assertFalse((self.root / 'new mirror').exists())
 
+    def test_missing_menu_strings_is_rejected(self):
+        result = self._run(self.install, self.root / 'missing strings', WC3_TEST_NO_STRINGS='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ui/framedef/globalstrings.fdf', result.stderr)
+
     def test_refuses_installation_subdirectory(self):
         before = digest_tree(self.install)
         result = self._run(self.install, self.install / 'do-not-write')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(digest_tree(self.install), before)
+
+    def test_locale_manifest_and_invalid_locale(self):
+        out = self.root / 'russian mirror'
+        result = self._run(self.install, out, WC3_LOCALE='ruRU')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        names = Path(str(out) + '.stage/extract-names.txt').read_text()
+        self.assertIn('_locales\\ruru.w3mod:ui\\test-enus.txt', names)
+        invalid = self._run(self.install, self.root / 'invalid locale', WC3_LOCALE='bad')
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn('WC3_LOCALE must be', invalid.stderr)
 
 
 if __name__ == '__main__':

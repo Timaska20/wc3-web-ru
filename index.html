@@ -83,8 +83,15 @@
   (function () {
     var v = document.getElementById('movie');
     var tap = document.getElementById('movie-tap');
+    var generation = 0;
+    var attempt = 0;
+    var active = false;
     function finish() {
-      if (v.style.display !== 'block') return;
+      if (!active) return;
+      active = false;
+      generation++;
+      attempt++;
+      v.onended = null; v.onerror = null; tap.onclick = null;
       v.pause(); v.removeAttribute('src'); v.load();
       v.style.display = 'none'; tap.style.display = 'none';
       try { if (window.Module && Module._WC3_MovieDone) Module._WC3_MovieDone(); } catch (e) {}
@@ -95,18 +102,34 @@
       try {
         var base = String(path).replace(/\\/g, '/').split('/').pop()
           .replace(/\.(mpq|avi|mp4|bik)$/i, '').toLowerCase();
+        var current = ++generation;
+        active = true;
+        tap.style.display = 'none';
         v.style.display = 'block';
         v.src = 'movies/' + base + '_1280.webm';
         var tried = false;
-        v.onended = finish;
+        v.onended = function () { if (active && current === generation) finish(); };
         v.onerror = function () {
-          if (!tried) { tried = true; v.src = 'movies/' + base + '_640.webm'; v.play().catch(showTap); return; }
+          if (!active || current !== generation) return;
+          if (!tried) { tried = true; v.src = 'movies/' + base + '_640.webm'; play(); return; }
           finish();
         };
-        function showTap() { tap.textContent = '\u25b6 click to play'; tap.style.display = 'block'; }
-        tap.onclick = function () { tap.style.display = 'none'; v.play().catch(showTap); };
-        var p = v.play();
-        if (p && p.catch) p.catch(showTap);
+        function play() {
+          var currentAttempt = ++attempt;
+          function showTap() {
+            if (!active || current !== generation || currentAttempt !== attempt) return;
+            tap.textContent = '\u25b6 click to play'; tap.style.display = 'block';
+          }
+          try {
+            var p = v.play();
+            if (p && p.catch) p.catch(showTap);
+          } catch (e) { showTap(); }
+        }
+        tap.onclick = function () {
+          if (!active || current !== generation) return;
+          tap.style.display = 'none'; play();
+        };
+        play();
       } catch (e) { window.__errors.push('movie: ' + e); finish(); }
     };
   })();
@@ -179,4 +202,4 @@
       .catch(function () {});
   };
 </script>
-<script src="wc3-local-resources.js?v=566d0575"></script>
+<script src="wc3-local-resources.js?v=20261214a"></script>

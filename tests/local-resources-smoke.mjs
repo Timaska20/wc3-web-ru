@@ -16,6 +16,7 @@ await writeFile(path.join(invalid,'unrelated.txt'),'invalid');
 // The upstream prepare-data.sh does not create maps.index.txt; the importer
 // must derive it from the selected map archives.
 await writeFile(path.join(mirror,'b64.index.txt'),'ui/localized.txt\n');
+await mkdir(path.join(mirror,'ui','framedef'),{recursive:true});await writeFile(path.join(mirror,'ui','framedef','globalstrings.fdf'),'synthetic menu strings');
 await writeFile(path.join(mirror,'ui','localized.txt'),'Привет');await writeFile(path.join(mirror,'ui','localized.txt.b64'),Buffer.from('Привет').toString('base64'));
 await writeFile(path.join(mirror,'ui','texture.dds'),Buffer.from([68,68,83,32,255,128,0]));
 await writeFile(path.join(mirror,'maps','demo.w3x'),Buffer.from([0,1,127,128,255]));await writeFile(path.join(mirror,'.stage','unwanted.dat'),'not imported');
@@ -33,6 +34,7 @@ const start=async()=>{await p.evaluate(()=>window.wc3StartEngine=()=>window.__st
 try{
 await go();await p.locator('#resource-folder').setInputFiles(invalid);await p.waitForFunction(()=>document.querySelector('#resource-status').textContent.includes('отсутствует b64.index'));assert(await p.locator('#resource-start').isDisabled());console.log('PASS invalid folder refused');
 await p.locator('#resource-folder').setInputFiles(mirror);await p.waitForFunction(()=>!document.querySelector('#resource-start').disabled);console.log('STATUS',await p.locator('#resource-status').innerText());
+await p.evaluate(async()=>{const db=await new Promise((resolve,reject)=>{const req=indexedDB.open('wc3-local-resources:'+new URL('./',location.href).pathname);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});await new Promise((resolve,reject)=>{const tx=db.transaction('files','readwrite');tx.objectStore('files').put(new Blob([]),'ui/framedef/globalstrings.fdf');tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error)});db.close()});await p.locator('#resource-start').click();await p.waitForFunction(()=>document.querySelector('#resource-status').textContent.includes('globalstrings.fdf'));assert(!(await p.locator('#resource-start').isDisabled()));await p.locator('#resource-folder').setInputFiles(mirror);await p.waitForFunction(()=>document.querySelector('#resource-status').textContent.startsWith('Готово:'));console.log('PASS empty main menu strings diagnosed before starting');
 // Hold the exclusive lock inside the second tab's actual import. A second
 // import, clear or start in the first tab must refuse instead of interleaving.
 const p2=await context.newPage();p2.on('dialog',d=>d.accept());await p2.goto(url);await p2.waitForFunction(()=>!document.querySelector('#resource-start').disabled);await p2.evaluate(()=>{const original=navigator.locks.request.bind(navigator.locks);navigator.locks.request=function(name,options,callback){return original(name,options,async lock=>{if(lock&&options.mode==='exclusive'){window.__lockHeld=true;await new Promise(resolve=>window.__releaseLock=resolve)}return callback(lock)})}});await p2.locator('#resource-folder').setInputFiles(mirror);await p2.waitForFunction(()=>window.__lockHeld===true);
@@ -61,5 +63,35 @@ await go();await p.evaluate(async()=>{const name='wc3-local-resources:'+new URL(
 // A failed batch leaves an explicit interrupted state and cannot be started.
 await go();await p.evaluate(()=>{const original=IDBObjectStore.prototype.put;IDBObjectStore.prototype.put=function(value,key){if(key==='ui/texture.dds')throw new DOMException('Simulated quota failure','QuotaExceededError');return original.call(this,value,key)}});await p.locator('#resource-folder').setInputFiles(mirror);await p.waitForFunction(()=>document.querySelector('#resource-status').textContent.includes('Не удалось импортировать ресурсы'));assert(await p.locator('#resource-start').isDisabled());assert(!(await p.locator('#resource-clear').isDisabled()));await go();assert((await p.locator('#resource-status').innerText()).includes('Предыдущий импорт не завершён'));assert(await p.locator('#resource-start').isDisabled());console.log('PASS interrupted import cannot start and remains recoverable');
 await p.locator('#resource-clear').click();await p.waitForFunction(()=>document.querySelector('#resource-status').textContent.includes('удалены'));assert(await p.locator('#resource-start').isDisabled());console.log('PASS delete browser copy');
+// Rejected playback promises can settle after a skip, fallback, retry or
+// another movie has already started. Only the current attempt may show tap.
+await go();
+const movieRace=await p.evaluate(async()=>{
+  const video=document.querySelector('#movie'),tap=document.querySelector('#movie-tap');
+  const deferred=[];
+  let source='',completed=0;
+  Object.defineProperty(video,'src',{configurable:true,get(){return source},set(value){source=value}});
+  video.play=()=>new Promise((resolve,reject)=>deferred.push({resolve,reject}));
+  video.pause=()=>{};video.load=()=>{};
+  Module._WC3_MovieDone=()=>completed++;
+  const reject=async i=>{deferred[i].reject(new Error('simulated autoplay rejection'));await Promise.resolve()};
+  const visible=()=>tap.style.display==='block';
+  const escape=()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+
+  window.__moviePlay('skip.mp4');escape();await reject(0);
+  const afterSkip=visible();
+  window.__moviePlay('fallback.mp4');video.dispatchEvent(new Event('error'));
+  await reject(1);const obsoleteFallback=visible();
+  await reject(2);const currentFallback=visible();
+  tap.click();video.dispatchEvent(new Event('error'));await reject(3);
+  const afterFailedFallback=visible();
+  window.__moviePlay('old.mp4');window.__moviePlay('new.mp4');
+  await reject(4);const obsoleteMovie=visible();
+  await reject(5);const currentMovie=visible();
+  tap.click();const afterRetry=visible();await reject(6);const rejectedRetry=visible();
+  escape();const afterRetrySkip=visible();
+  return {afterSkip,obsoleteFallback,currentFallback,afterFailedFallback,obsoleteMovie,currentMovie,afterRetry,rejectedRetry,afterRetrySkip,completed};
+});
+assert.deepEqual(movieRace,{afterSkip:false,obsoleteFallback:false,currentFallback:true,afterFailedFallback:false,obsoleteMovie:false,currentMovie:true,afterRetry:false,rejectedRetry:true,afterRetrySkip:false,completed:3});console.log('PASS movie overlay ignores late playback rejection');
 const unsupported=await b.newContext();await unsupported.addInitScript(()=>Object.defineProperty(navigator,'locks',{configurable:true,value:undefined}));const noLocks=await unsupported.newPage();await noLocks.goto(url);await noLocks.waitForFunction(()=>document.querySelector('#resource-status').textContent.includes('Web Locks'));assert(await noLocks.locator('#resource-choose').isDisabled());assert(await noLocks.locator('#resource-start').isDisabled());await unsupported.close();console.log('PASS browser without Web Locks refuses safely');
 } catch(e){console.error('FAIL',e);process.exitCode=1}finally{await b.close();await new Promise(resolve=>server.close(resolve));await rm(fixture,{recursive:true,force:true})}

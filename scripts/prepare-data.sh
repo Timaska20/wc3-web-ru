@@ -10,7 +10,12 @@ STAGE="${OUT}.stage"
 TP="$HERE/third_party"
 CASC_REV=52f2edcfad3bf8ba5d88154ae6a1b79348fbe779
 JOBS="${WC3_JOBS:-2}"
+LOCALE="${WC3_LOCALE:-enUS}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'WC3_JOBS must be a positive integer.' >&2; exit 2; }
+case "$LOCALE" in
+    enUS|ruRU) ;;
+    *) echo 'WC3_LOCALE must be enUS or ruRU.' >&2; exit 2 ;;
+esac
 
 # Avoid writing into or over an existing installation or other existing data.
 python3 - "$WC3" "$OUT" "$STAGE" <<'PY'
@@ -46,9 +51,22 @@ g++ -O2 "$HERE/tools/casc-extract/wc3casc.cpp" \
     -L"$TP/CascLib/build" -lcasc -lz -lpthread \
     -Wl,-rpath,"$TP/CascLib/build" -o "$TP/wc3casc"
 
+# The upstream list names the English locale. Reuse its relative paths with
+# the selected locale, without changing filenames that happen to contain enus.
+# Existence and compatibility of individual localized files still depend on
+# the installed game; the extraction log records every missing name.
+python3 - "$HERE/tools/casc-extract/extract-names.txt" "$STAGE/extract-names.txt" "$LOCALE" <<'PY'
+from pathlib import Path
+import sys
+src, dest, locale = sys.argv[1:]
+text = Path(src).read_text(encoding='utf-8')
+text = text.replace('_locales\\enus.w3mod:', '_locales\\' + locale.lower() + '.w3mod:')
+Path(dest).write_text(text, encoding='utf-8')
+PY
+
 # Failed optional names can be normal on some editions; retain diagnostics.
 "$TP/wc3casc" extract-list "$WC3" \
-    "$HERE/tools/casc-extract/extract-names.txt" "$STAGE/extracted" 2>&1 | tee "$STAGE/extraction.log"
+    "$STAGE/extract-names.txt" "$STAGE/extracted" 2>&1 | tee "$STAGE/extraction.log"
 python3 "$HERE/scripts/make-mirror.py" "$STAGE/extracted" "$OUT"
 
 # A successful extractor exit alone is not sufficient: it reports individual
@@ -62,6 +80,7 @@ required = [
     'b64.index.txt',
     'ui/framedef/framedef.toc',
     'ui/framedef/glue/battlenetmain.fdf',
+    'ui/framedef/globalstrings.fdf',
     'campaign/classic/roc/human01.w3m',
 ]
 missing = [p for p in required if not (root / p).is_file() or (p != 'b64.index.txt' and not (root / p).stat().st_size)]

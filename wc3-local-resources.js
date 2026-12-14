@@ -90,17 +90,20 @@
       const tx = db.transaction('files', 'readonly');
       const request = tx.objectStore('files').openCursor();
       let count = 0;
+      let hasMenuStrings = false;
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return;
         if (!(cursor.value instanceof Blob)) { tx.abort(); reject(new Error('Повреждён локальный ресурс: ' + cursor.key)); return; }
+        if (cursor.key === 'ui/framedef/globalstrings.fdf' && cursor.value.size > 0) hasMenuStrings = true;
         blobUrls.set(cursor.key, URL.createObjectURL(cursor.value));
         count++;
         if (count % 250 === 0) setStatus(`Подготовка файлов: ${count}…`);
         cursor.continue();
       };
       request.onerror = () => reject(request.error);
-      tx.oncomplete = () => resolve(count);
+      tx.oncomplete = () => hasMenuStrings ? resolve(count) : reject(new Error(
+        'Отсутствует или пуст ui/framedef/globalstrings.fdf — без него меню не откроется. Подготовьте ресурсы заново по обновлённой инструкции.'));
       tx.onabort = () => reject(tx.error || new Error('Ошибка чтения ресурсов'));
     });
   }
