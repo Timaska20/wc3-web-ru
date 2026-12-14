@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Synthetic-only tests of WC3 mirror preparation; no Blizzard assets required."""
+import base64
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+MIRROR = ROOT / 'scripts' / 'make-mirror.py'
+EXPECTED_REV = '52f2edcfad3bf8ba5d88154ae6a1b79348fbe779'
+
+
+def digest_tree(root):
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob('*') if p.is_file()}
+
+
+class MirrorTest(unittest.TestCase):
+    def test_layers_bytes_map_index_and_repeatability(self):
+        with tempfile.TemporaryDirectory(prefix='wc3 synthetic spaces ') as tmp:
+            root = Path(tmp)
+            src = root / 'input' / 'war3.w3mod'
+            base = src / 'UI'
+            locale = src / '_locales' / 'enus.w3mod' / 'ui'
+            maps = src / 'Maps' / 'FrozenThrone'
+            for directory in (base, locale, maps):
+                directory.mkdir(parents=True)
+            (base / 'old.txt').write_text('Русский базовый', encoding='utf-8')
+            (locale / 'old.txt').write_text('English override', encoding='utf-8')
+            (base / 'new.txt').write_text('base', encoding='utf-8')
+            (locale / 'new.txt').write_text('Текущая локаль', encoding='utf-8')
+            (base / 'binary.bin').write_bytes(bytes([0, 127, 128, 255]))
+            (maps / 'A.W3X').write_bytes(b'synthetic map')
+            (maps / 'B.W3M').write_bytes(b'second synthetic map')
+            (maps / 'ignore.txt').write_text('not a map', encoding='utf-8')
+            before = digest_tree(root / 'input')
+            out = root / 'mirror with spaces'
+            out.mkdir()
+            for _ in range(2):
+                subprocess.run(['python3', str(MIRROR), str(root / 'input'), str(out)], check=True, capture_output=True)
+                self.assertEqual((out / 'ui/old.txt').read_bytes(), b'English override')
+                index = (out / 'b64.index.txt').read_text(encoding='utf-8').splitlines()
+                self.assertNotIn('ui/old.txt', index)
+                self.assertEqual(index.count('ui/new.txt'), 1)
+                self.assertEqual(base64.b64decode((out / 'ui/new.txt.b64').read_bytes()), 'Текущая локаль'.encode())
+                self.assertEqual((out / 'ui/binary.bin').read_bytes(), bytes([0, 127, 128, 255]))
+                self.assertEqual((out / 'maps.index.txt').read_text().splitlines(),
+                                 ['maps/frozenthrone/a.w3x', 'maps/frozenthrone/b.w3m'])
+                self.assertEqual(digest_tree(root / 'input'), before, 'source data changed')
+
+    def test_missing_base_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix='wc3 synthetic missing ') as tmp:
+            root = Path(tmp)
+            result = subprocess.run(['python3', str(MIRROR), str(root / 'absent'), str(root / 'out')], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('no war3.w3mod', result.stderr)
+
+
+class ShellTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='wc3 prepare shell spaces ')
+        self.root = Path(self.tmp.name)
+        self.project = self.root / 'project'
+        for directory in ['scripts', 'tools/casc-extract', 'third_party/CascLib/.git', 'bin']:
+            (self.project / directory).mkdir(parents=True)
+        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'tools/casc-extract/wc3casc.cpp']:
+            shutil.copy2(ROOT / rel, self.project / rel)
+        (self.project / 'tools/casc-extract/extract-names.txt').write_text('dummy only\n')
+        self.install = self.root / 'Warcraft III synthetic'
+        (self.install / 'Data').mkdir(parents=True)
+        (self.install / '.build.info').write_text('fake, not game data')
+        (self.install / 'Data' / 'sentinel').write_text('do not touch')
+        self.bin = self.project / 'bin'
+        self._cmd('git', f'#!/bin/sh\nprintf "%s\\n" {EXPECTED_REV}\n')
+        self._cmd('cmake', '#!/bin/sh\nexit 0\n')
+        # This is a mock compiler: create an extractor that emits tiny synthetic
+        # files; no game files are read or included in the test.
+        self._cmd('g++', '''#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -o ]; then shift; cp "$MOCK_EXTRACTOR" "$1"; chmod +x "$1"; exit 0; fi
+  shift
+done
+exit 2
+''')
+        self.extractor = self.root / 'mock-extractor'
+        self.extractor.write_text('''#!/bin/sh
+set -eu
+out="$4/war3.w3mod"
+mkdir -p "$out/ui/framedef/glue" "$out/campaign/classic/roc" "$out/maps"
+printf synthetic > "$out/ui/framedef/framedef.toc"
+printf synthetic > "$out/ui/framedef/glue/battlenetmain.fdf"
+if [ "${WC3_TEST_PARTIAL:-0}" != 1 ]; then printf synthetic > "$out/campaign/classic/roc/human01.w3m"; fi
+printf synthetic > "$out/maps/test.w3m"
+printf 'extract-list done: ok=4 fail=0\\n'
+''')
+        self.extractor.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
+                        MOCK_EXTRACTOR=str(self.extractor), WC3_JOBS='2')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _cmd(self, name, content):
+        p = self.bin / name
+        p.write_text(content)
+        p.chmod(0o755)
+
+    def _run(self, install, output, **overrides):
+        env = dict(self.env, **overrides)
+        return subprocess.run(['bash', str(self.project / 'scripts/prepare-data.sh'), str(install), str(output)],
+                              cwd=self.project, env=env, capture_output=True, text=True)
+
+    def test_success_source_unchanged_and_repeat_refused(self):
+        out = self.root / 'prepared mirror'
+        before = digest_tree(self.install)
+        result = self._run(self.install, out)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((out / 'maps.index.txt').read_text().splitlines(), ['maps/test.w3m'])
+        self.assertFalse((out / '.stage').exists())
+        self.assertTrue(Path(str(out) + '.stage/extraction.log').is_file())
+        self.assertEqual(digest_tree(self.install), before)
+        after = digest_tree(out)
+        again = self._run(self.install, out)
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn('already exists', again.stderr)
+        self.assertEqual(digest_tree(out), after, 'rerun modified existing output')
+
+    def test_partial_and_invalid_install_are_rejected(self):
+        out = self.root / 'partial'
+        partial = self._run(self.install, out, WC3_TEST_PARTIAL='1')
+        self.assertNotEqual(partial.returncode, 0)
+        self.assertIn('campaign/classic/roc/human01.w3m', partial.stderr)
+        invalid = self._run(self.root / 'missing install', self.root / 'new mirror')
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertFalse((self.root / 'new mirror').exists())
+
+    def test_refuses_installation_subdirectory(self):
+        before = digest_tree(self.install)
+        result = self._run(self.install, self.install / 'do-not-write')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(digest_tree(self.install), before)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

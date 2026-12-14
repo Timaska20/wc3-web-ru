@@ -1,0 +1,21 @@
+# Tool downloads and user-owned game data must stay out of Git.
+/third_party/
+/data-www/
+/wc3-gamedata/
+/wc3-gamedata.stage/
+*.stage/
+*.mpq
+*.MPQ
+*.w3x
+*.W3X
+*.w3m
+*.W3M
+*.w3n
+*.W3N
+*.casc
+*.CASC
+*.build.info
+/build.info
+/node_modules/
+__pycache__/
+*.pyc

@@ -16,6 +16,7 @@
   const panel = document.getElementById('resources');
   let db;
   let ready = false;
+  let readyMeta = null;
   let stored = false;
   let busy = false;
   const blobUrls = new Map();
@@ -54,12 +55,24 @@
       req.onerror = () => reject(req.error);
     });
   }
+  function sameMeta(left, right) {
+    return !!(left && right && left.count === right.count && left.size === right.size && left.generation === right.generation);
+  }
+  function withStoreLock(mode, work) {
+    // IndexedDB transactions are atomic, but an import uses many batches.
+    // Serialize the entire import/clear across tabs, not just each batch.
+    return navigator.locks.request(DB_NAME, { mode, ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('Другая вкладка использует ресурсы. Дождитесь завершения операции или закройте другую вкладку.');
+      return work();
+    });
+  }
   async function resetStorage() {
     await transaction(['files', 'meta'], 'readwrite', tx => {
       tx.objectStore('files').clear();
       tx.objectStore('meta').clear();
     });
     ready = false;
+    readyMeta = null;
     stored = false;
   }
   function fileKey(file) {
@@ -130,10 +143,13 @@
     };
     const originalFetch = window.fetch;
     window.fetch = function (input, init) {
-      if (typeof input === 'string' || input instanceof URL) {
-        const resolved = localUrl(input);
+      const request = input instanceof Request ? input : null;
+      if (typeof input === 'string' || input instanceof URL || request) {
+        const resolved = localUrl(request ? request.url : input);
         if (resolved === null) return Promise.resolve(new Response('Not found', { status: 404 }));
-        if (resolved !== undefined) return originalFetch.call(this, resolved, init);
+        if (resolved !== undefined) {
+          return originalFetch.call(this, request ? new Request(resolved, request) : resolved, init);
+        }
       }
       return originalFetch.call(this, input, init);
     };
@@ -145,6 +161,7 @@
     const files = [];
     const seen = new Set();
     let size = 0;
+    let writeStarted = false;
     try {
       for (const file of folder.files) {
         const key = fileKey(file);
@@ -156,7 +173,18 @@
       }
       // A valid prepared mirror contains this index; a raw game installation does not.
       if (!seen.has('b64.index.txt')) throw new Error('Это не подготовленная папка ресурсов: отсутствует b64.index.txt.');
-      if (ready && !window.confirm('Заменить ранее импортированные ресурсы? Предыдущая копия будет удалена из браузера.')) return;
+      // The upstream preparation script does not generate this optional index.
+      // Populate it from the imported mirror so the map selector can discover
+      // local maps; preserve a user-supplied index when one already exists.
+      if (!seen.has('maps.index.txt')) {
+        const maps = files.map(entry => entry.key)
+          .filter(key => /^maps\/.+\.w3[mx]$/.test(key))
+          .sort();
+        const index = new Blob([maps.length ? maps.join('\n') + '\n' : ''], { type: 'text/plain' });
+        files.push({ key: 'maps.index.txt', file: index });
+        size += index.size;
+      }
+      if (ready && !window.confirm('Заменить ранее импортированные ресурсы? Предыдущая копия будет удалена из браузера до завершения нового импорта. Если импорт прервётся или возникнет ошибка, ресурсы придётся импортировать повторно из исходной папки.')) return;
       if (navigator.storage && navigator.storage.estimate) {
         const estimate = await navigator.storage.estimate();
         if (!ready && estimate.quota && estimate.usage != null && estimate.quota - estimate.usage < size) {
@@ -168,31 +196,36 @@
       progress.hidden = false;
       progress.max = files.length;
       progress.value = 0;
-      setStatus('Очищаем предыдущее хранилище…');
-      await resetStorage();
-      await transaction('meta', 'readwrite', tx => tx.objectStore('meta').put(true, 'importing'));
-      stored = true;
-      if (navigator.storage && navigator.storage.persist) await navigator.storage.persist().catch(() => false);
-      for (let i = 0; i < files.length; i += BATCH_SIZE) {
-        const batch = files.slice(i, i + BATCH_SIZE);
-        await transaction('files', 'readwrite', tx => {
-          const store = tx.objectStore('files');
-          for (const entry of batch) store.put(entry.file, entry.key);
+      await withStoreLock('exclusive', async () => {
+        writeStarted = true;
+        setStatus('Очищаем предыдущее хранилище…');
+        await resetStorage();
+        await transaction('meta', 'readwrite', tx => tx.objectStore('meta').put(true, 'importing'));
+        stored = true;
+        if (navigator.storage && navigator.storage.persist) await navigator.storage.persist().catch(() => false);
+        for (let i = 0; i < files.length; i += BATCH_SIZE) {
+          const batch = files.slice(i, i + BATCH_SIZE);
+          await transaction('files', 'readwrite', tx => {
+            const store = tx.objectStore('files');
+            for (const entry of batch) store.put(entry.file, entry.key);
+          });
+          progress.value = Math.min(i + batch.length, files.length);
+          setStatus(`Копирование в браузер: ${progress.value} из ${files.length} файлов…`);
+        }
+        const importedMeta = { count: files.length, size, generation: `${Date.now()}-${Math.random().toString(36).slice(2)}` };
+        await transaction('meta', 'readwrite', tx => {
+          const meta = tx.objectStore('meta');
+          meta.put(importedMeta, 'ready');
+          meta.delete('importing');
         });
-        progress.value = Math.min(i + batch.length, files.length);
-        setStatus(`Копирование в браузер: ${progress.value} из ${files.length} файлов…`);
-      }
-      await transaction('meta', 'readwrite', tx => {
-        const meta = tx.objectStore('meta');
-        meta.put({ count: files.length, size }, 'ready');
-        meta.delete('importing');
+        readyMeta = importedMeta;
+        ready = true;
       });
-      ready = true;
       progress.hidden = true;
-      setStatus(`Готово: ${files.length} файлов. Можно начать игру.`);
+      setStatus(`Готово: скопировано ${files.length} файлов. Полнота игровых ресурсов не проверена; можно попробовать запустить игру.`);
     } catch (error) {
       progress.hidden = true;
-      if (busy) ready = false; // A partially imported mirror must never be used.
+      if (writeStarted) ready = false; // A partially imported mirror must never be used.
       setStatus('Не удалось импортировать ресурсы: ' + (error.message || error));
     } finally {
       busy = false;
@@ -204,7 +237,7 @@
     if (!window.confirm('Удалить импортированные ресурсы из хранилища браузера? Исходная папка на компьютере сохранится.')) return;
     busy = true;
     setButtons();
-    try { await resetStorage(); setStatus('Ресурсы удалены из браузера. Выберите папку для новой установки.'); }
+    try { await withStoreLock('exclusive', resetStorage); setStatus('Ресурсы удалены из браузера. Выберите папку для новой установки.'); }
     catch (error) { setStatus('Не удалось удалить ресурсы: ' + (error.message || error)); }
     finally { busy = false; setButtons(); }
   });
@@ -214,10 +247,26 @@
     setButtons();
     try {
       setStatus('Подготовка локальных файлов…');
-      await indexStoredFiles();
-      installLocalTransport();
-      panel.hidden = true;
-      window.wc3StartEngine();
+      await withStoreLock('shared', async () => {
+        const before = await readMeta('ready');
+        const importingBefore = await readMeta('importing');
+        if (importingBefore || !sameMeta(before, readyMeta)) {
+          ready = false;
+          stored = !!(before || importingBefore);
+          throw new Error('Ресурсы изменены в другой вкладке. Обновите страницу и проверьте выбранную папку.');
+        }
+        const count = await indexStoredFiles();
+        const after = await readMeta('ready');
+        const importingAfter = await readMeta('importing');
+        if (importingAfter || !sameMeta(after, before) || count !== before.count) {
+          ready = false;
+          stored = !!(after || importingAfter);
+          throw new Error('Ресурсы неполные или изменены в другой вкладке. Обновите страницу и импортируйте папку снова.');
+        }
+        installLocalTransport();
+        panel.hidden = true;
+        window.wc3StartEngine();
+      });
     } catch (error) {
       for (const url of blobUrls.values()) URL.revokeObjectURL(url);
       blobUrls.clear();
@@ -231,13 +280,17 @@
     if (!window.isSecureContext || !('indexedDB' in window) || !('webkitdirectory' in folder)) {
       throw new Error('Нужен браузер с поддержкой выбора папки. Откройте сайт по HTTPS в Chrome или Edge.');
     }
+    if (!navigator.locks || typeof navigator.locks.request !== 'function') {
+      throw new Error('Нужен браузер с поддержкой Web Locks для безопасной работы нескольких вкладок. Откройте сайт в актуальном Chrome или Edge.');
+    }
     db = await openDatabase();
     db.onversionchange = () => db.close();
     const meta = await readMeta('ready');
     const interrupted = await readMeta('importing');
-    ready = !!(meta && meta.count);
+    ready = !!(meta && meta.count && !interrupted);
+    readyMeta = ready ? meta : null;
     stored = ready || !!interrupted;
-    setStatus(ready ? `Ресурсы готовы: ${meta.count} файлов. Можно начать игру.` :
+    setStatus(ready ? `Ресурсы готовы: ${meta.count} файлов. Полнота игровых ресурсов не проверена; можно попробовать запустить игру.` :
       interrupted ? 'Предыдущий импорт не завершён. Выберите папку снова или удалите его остатки.' :
         'Выберите подготовленную папку ресурсов.');
     setButtons();
