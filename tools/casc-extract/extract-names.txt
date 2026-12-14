@@ -15152,6 +15152,7 @@ war3.w3mod:ui\skinmetadata.slk
 war3.w3mod:ui\soundinfo\abilitysounds.slk
 war3.w3mod:ui\soundinfo\ambiencesounds.slk
 war3.w3mod:ui\soundinfo\ambientmusic.slk
+war3.w3mod:ui\soundinfo\animlookups.slk
 war3.w3mod:ui\soundinfo\animsounds.slk
 war3.w3mod:ui\soundinfo\creepsbaseconversation.json
 war3.w3mod:ui\soundinfo\demonbaseconversation.json

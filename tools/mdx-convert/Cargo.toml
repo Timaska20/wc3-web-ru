@@ -1,0 +1,8 @@
+[package]
+name = "wc3-mdx-convert"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+wc3 = "=0.2.0"
