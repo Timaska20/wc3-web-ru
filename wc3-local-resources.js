@@ -113,7 +113,14 @@
     let path;
     try { path = decodeURIComponent(parsed.pathname.slice(dataBase.pathname.length)).toLowerCase(); }
     catch (_) { return null; }
-    return blobUrls.get(path) || null;
+    // Some newer installations keep audio in OGG, which this engine cannot
+    // decode. The preparation step may convert it to real PCM WAV. Preserve
+    // exact matches, then serve the WAV bytes for an absent OGG/FLAC request;
+    // the engine recognizes RIFF/WAVE before checking the file extension.
+    const exact = blobUrls.get(path);
+    if (exact) return exact;
+    if (/\.(ogg|flac)$/.test(path)) return blobUrls.get(path.replace(/\.(ogg|flac)$/, '.wav')) || null;
+    return null;
   }
   function installLocalTransport() {
     const originalOpen = XMLHttpRequest.prototype.open;

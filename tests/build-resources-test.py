@@ -28,7 +28,7 @@ class BuildResourcesTest(unittest.TestCase):
         self.home.mkdir()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('git', 'make', 'cmake', 'g++', 'cc'):
+        for name in ('git', 'make', 'cmake', 'g++', 'cc', 'ffmpeg', 'ffprobe'):
             self.cmd(self.bin / name, '#!/bin/sh\nexit 0\n')
         self.cmd(self.bin / 'rustc', '#!/bin/sh\necho rustc 1.90.0\n')
         self.cmd(self.bin / 'cargo', '''#!/bin/sh
@@ -44,8 +44,18 @@ set -eu
 if [ "${TEST_FAILURE:-}" = prepare ]; then echo 'synthetic extraction failure' >&2; exit 7; fi
 mkdir -p "$2/ui" "$2/sound/interface" "$2.stage"
 printf 'synthetic resource' > "$2/ui/test.txt"
-if [ "${TEST_NO_SOUND:-}" != 1 ]; then printf 'sound' > "$2/sound/interface/bigbuttonclick.flac"; fi
+if [ "${TEST_NO_SOUND:-}" != 1 ]; then
+  if [ "${TEST_WAV_SOUND:-}" = 1 ]; then printf 'sound' > "$2/sound/interface/bigbuttonclick.wav";
+  else printf 'sound' > "$2/sound/interface/bigbuttonclick.flac"; fi
+fi
+if [ "${TEST_MP3_SOUND:-}" = 1 ]; then printf 'sound' > "$2/sound/interface/music.mp3"; fi
 printf 'complete failure log\\nFAIL sample\\n' > "$2.stage/extraction.log"
+printf '{"converted":1}\\n' > "$2.stage/audio-conversion.json"
+if [ "${TEST_PARTIAL_AUDIO:-}" = 1 ]; then
+  printf '{"ogg_selected":2,"ogg_extracted":1,"mp3_selected":2,"mp3_extracted":1}\\n' > "$2.stage/audio-discovery.json"
+else
+  printf '{"ogg_selected":1,"ogg_extracted":1,"mp3_selected":1,"mp3_extracted":1}\\n' > "$2.stage/audio-discovery.json"
+fi
 printf 'extract-list done: ok=2 fail=1\\n'
 ''')
         self.cmd(self.scripts / 'generate-campaign-tables.py', '''#!/usr/bin/env python3
@@ -87,8 +97,15 @@ if __name__ == '__main__':
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((out / 'ui/campaignstrings.txt').is_file())
         self.assertIn('FAIL sample', (out / '.wc3-build/extraction.log').read_text())
+        self.assertIn('"converted":1', (out / '.wc3-build/audio-conversion.json').read_text())
+        self.assertIn('"ogg_selected":1', (out / '.wc3-build/audio-discovery.json').read_text())
         self.assertIn('Непреобразованных моделей: 2', (out / '.wc3-build/summary.txt').read_text())
         self.assertIn('Непустых FLAC: 1', result.stdout)
+        self.assertIn('OGG найдено и выбрано: 1', result.stdout)
+        self.assertIn('OGG извлечено: 1', result.stdout)
+        self.assertIn('WAV преобразовано: 1', result.stdout)
+        self.assertIn('MP3 найдено и выбрано: 1', result.stdout)
+        self.assertIn('MP3 извлечено: 1', result.stdout)
         self.assertIn('--locked', (self.root / 'cargo-args').read_text())
         self.assertIn('--jobs\n2', (self.root / 'cargo-args').read_text())
         self.assertEqual((self.install / 'Data/sentinel').read_text(), 'game stays unchanged')
@@ -126,6 +143,29 @@ if __name__ == '__main__':
         self.assertIn('Непустых FLAC: 0', summary)
         self.assertIn('отсутствует или пуст', summary)
         self.assertIn('звук может не работать', summary)
+
+    def test_wav_audio_counts_as_available(self):
+        out = self.home / 'wav audio'
+        result = self.run_build(out, TEST_WAV_SOUND='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = (out / '.wc3-build/summary.txt').read_text()
+        self.assertIn('Непустых FLAC: 0', summary)
+        self.assertIn('Непустых WAV: 1', summary)
+        self.assertIn('(.flac или .wav): найден', summary)
+        self.assertNotIn('звук может не работать', summary)
+
+    def test_partial_audio_extraction_is_reported(self):
+        out = self.home / 'partial audio'
+        result = self.run_build(out, TEST_PARTIAL_AUDIO='1', TEST_MP3_SOUND='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = (out / '.wc3-build/summary.txt').read_text()
+        self.assertIn('OGG найдено и выбрано: 2', summary)
+        self.assertIn('OGG извлечено: 1', summary)
+        self.assertIn('не извлечено OGG: 1', summary)
+        self.assertIn('MP3 найдено и выбрано: 2', summary)
+        self.assertIn('MP3 извлечено: 1', summary)
+        self.assertIn('Непустых MP3: 1', summary)
+        self.assertIn('не извлечено MP3: 1', summary)
 
 
 if __name__ == '__main__':

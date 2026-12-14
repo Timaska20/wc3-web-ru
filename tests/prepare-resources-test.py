@@ -67,10 +67,11 @@ class ShellTest(unittest.TestCase):
         self.project = self.root / 'project'
         for directory in ['scripts', 'tools/casc-extract', 'third_party/CascLib/.git', 'bin']:
             (self.project / directory).mkdir(parents=True)
-        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'tools/casc-extract/wc3casc.cpp']:
+        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'scripts/audio-manifest.py', 'tools/casc-extract/wc3casc.cpp']:
             shutil.copy2(ROOT / rel, self.project / rel)
         (self.project / 'tools/casc-extract/extract-names.txt').write_text(
-            'dummy only\nwar3.w3mod:_locales\\enus.w3mod:ui\\test-enus.txt\n')
+            'dummy only\nwar3.w3mod:_locales\\enus.w3mod:ui\\test-enus.txt\n'
+            'war3.w3mod:sound\\interface\\bigbuttonclick.flac\n')
         self.install = self.root / 'Warcraft III synthetic'
         (self.install / 'Data').mkdir(parents=True)
         (self.install / '.build.info').write_text('fake, not game data')
@@ -78,6 +79,8 @@ class ShellTest(unittest.TestCase):
         self.bin = self.project / 'bin'
         self._cmd('git', f'#!/bin/sh\nprintf "%s\\n" {EXPECTED_REV}\n')
         self._cmd('cmake', '#!/bin/sh\nexit 0\n')
+        self._cmd('ffmpeg', '#!/bin/sh\nexit 0\n')
+        self._cmd('ffprobe', '#!/bin/sh\nexit 0\n')
         # This is a mock compiler: create an extractor that emits tiny synthetic
         # files; no game files are read or included in the test.
         self._cmd('g++', '''#!/bin/sh
@@ -90,16 +93,51 @@ exit 2
         self.extractor = self.root / 'mock-extractor'
         self.extractor.write_text('''#!/bin/sh
 set -eu
+if [ "$1" = list ]; then
+  if [ "${WC3_TEST_NO_OGG:-0}" = 1 ]; then
+    printf '42\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.flac\\n' > "$3"
+  else
+    printf '42\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.ogg\\n' > "$3"
+    printf '8\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.mp3\\n' >> "$3"
+  fi
+  exit 0
+fi
 out="$4/war3.w3mod"
-mkdir -p "$out/ui/framedef/glue" "$out/campaign/classic/roc" "$out/maps"
+mkdir -p "$out/ui/framedef/glue" "$out/campaign/classic/roc" "$out/maps" "$out/sound/interface"
 printf synthetic > "$out/ui/framedef/framedef.toc"
 printf synthetic > "$out/ui/framedef/glue/battlenetmain.fdf"
 if [ "${WC3_TEST_NO_STRINGS:-0}" != 1 ]; then printf synthetic > "$out/ui/framedef/globalstrings.fdf"; fi
 if [ "${WC3_TEST_PARTIAL:-0}" != 1 ]; then printf synthetic > "$out/campaign/classic/roc/human01.w3m"; fi
 printf synthetic > "$out/maps/test.w3m"
+if [ "${WC3_TEST_NO_OGG:-0}" = 1 ]; then
+  printf 'synthetic flac' > "$out/sound/interface/bigbuttonclick.flac"
+else
+  printf 'synthetic ogg' > "$out/sound/interface/bigbuttonclick.ogg"
+  printf 'synthetic mp3' > "$out/sound/interface/bigbuttonclick.mp3"
+fi
 printf 'extract-list done: ok=4 fail=0\\n'
 ''')
         self.extractor.chmod(0o755)
+        converter = self.project / 'scripts/convert-extracted-audio.py'
+        converter.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+assert sys.argv[2:] == ['--locale', os.environ.get('WC3_LOCALE', 'enUS'), '--remove-source']
+marker = root / '.wc3-audio-conversion-stage'
+assert marker.read_text() == 'wc3-fresh-extracted-stage-v1\\n'
+if os.environ.get('WC3_TEST_AUDIO_FAIL') == '1': sys.exit(7)
+audio = root / 'war3.w3mod/sound/interface/bigbuttonclick.ogg'
+if os.environ.get('WC3_TEST_NO_OGG') == '1':
+    assert not audio.exists()
+    converted = 0
+else:
+    assert audio.read_bytes() == b'synthetic ogg'
+    audio.with_suffix('.wav').write_bytes(b'synthetic wav')
+    audio.unlink()
+    converted = 1
+(root / '.wc3-audio-conversion.json').write_text(json.dumps({'converted': converted}))
+''')
+        converter.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
                         MOCK_EXTRACTOR=str(self.extractor), WC3_JOBS='2')
 
@@ -122,6 +160,14 @@ printf 'extract-list done: ok=4 fail=0\\n'
         result = self._run(self.install, out)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((out / 'maps.index.txt').read_text().splitlines(), ['maps/test.w3m'])
+        names = Path(str(out) + '.stage/extract-names.txt').read_text()
+        self.assertIn('war3.w3mod:sound\\interface\\bigbuttonclick.ogg', names)
+        self.assertIn('war3.w3mod:sound\\interface\\bigbuttonclick.mp3', names)
+        self.assertEqual((out / 'sound/interface/bigbuttonclick.wav').read_bytes(), b'synthetic wav')
+        self.assertFalse((out / 'sound/interface/bigbuttonclick.ogg').exists())
+        self.assertEqual((out / 'sound/interface/bigbuttonclick.mp3').read_bytes(), b'synthetic mp3')
+        self.assertFalse((out / '.wc3-audio-conversion-stage').exists())
+        self.assertTrue(Path(str(out) + '.stage/audio-conversion.json').is_file())
         self.assertFalse((out / '.stage').exists())
         self.assertTrue(Path(str(out) + '.stage/extraction.log').is_file())
         self.assertEqual(digest_tree(self.install), before)
@@ -144,6 +190,24 @@ printf 'extract-list done: ok=4 fail=0\\n'
         result = self._run(self.install, self.root / 'missing strings', WC3_TEST_NO_STRINGS='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ui/framedef/globalstrings.fdf', result.stderr)
+
+    def test_audio_failure_preserves_stage_and_never_publishes_mirror(self):
+        out = self.root / 'bad audio'
+        result = self._run(self.install, out, WC3_TEST_AUDIO_FAIL='1')
+        self.assertNotEqual(result.returncode, 0)
+        stage = Path(str(out) + '.stage/extracted')
+        self.assertEqual((stage / 'war3.w3mod/sound/interface/bigbuttonclick.ogg').read_bytes(), b'synthetic ogg')
+        self.assertTrue((stage / '.wc3-audio-conversion-stage').is_file())
+        self.assertFalse((out / 'b64.index.txt').exists())
+
+    def test_old_flac_only_game_does_not_require_ogg(self):
+        out = self.root / 'older game'
+        result = self._run(self.install, out, WC3_TEST_NO_OGG='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((out / 'sound/interface/bigbuttonclick.flac').read_bytes(), b'synthetic flac')
+        self.assertIn('OGG listed/selected: 0; extracted: 0', result.stdout)
+        self.assertIn('MP3 listed/selected: 0; extracted: 0', result.stdout)
+        self.assertEqual(Path(str(out) + '.stage/audio-names.txt').read_text(), '')
 
     def test_refuses_installation_subdirectory(self):
         before = digest_tree(self.install)

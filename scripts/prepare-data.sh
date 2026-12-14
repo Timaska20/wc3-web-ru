@@ -16,6 +16,12 @@ case "$LOCALE" in
     enUS|ruRU) ;;
     *) echo 'WC3_LOCALE must be enUS or ruRU.' >&2; exit 2 ;;
 esac
+for tool in ffmpeg ffprobe; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'Missing %s. In Ubuntu/WSL run: sudo apt install -y ffmpeg\n' "$tool" >&2
+        exit 1
+    fi
+done
 
 # Avoid writing into or over an existing installation or other existing data.
 python3 - "$WC3" "$OUT" "$STAGE" <<'PY'
@@ -64,9 +70,74 @@ text = text.replace('_locales\\enus.w3mod:', '_locales\\' + locale.lower() + '.w
 Path(dest).write_text(text, encoding='utf-8')
 PY
 
+# Current versions of WC3 can store the same sounds as OGG files rather than
+# the FLAC names present in the old upstream list. Enumerate this particular
+# local CASC storage, then select only the base and requested locale layers.
+# The discovered list and the enumeration output stay in the private stage.
+printf '%s\n' 'Enumerating locally installed audio names...'
+"$TP/wc3casc" list "$WC3" "$STAGE/casc-names.txt" >"$STAGE/casc-list.log" 2>&1
+if [ ! -s "$STAGE/casc-names.txt" ]; then
+    printf 'CASC listing is empty; see %s\n' "$STAGE/casc-list.log" >&2
+    exit 1
+fi
+python3 "$HERE/scripts/audio-manifest.py" "$STAGE/casc-names.txt" \
+    "$HERE/tools/casc-extract/extract-names.txt" "$STAGE/audio-names.txt" \
+    --locale "$LOCALE" --include-all
+cat "$STAGE/audio-names.txt" >> "$STAGE/extract-names.txt"
+
 # Failed optional names can be normal on some editions; retain diagnostics.
 "$TP/wc3casc" extract-list "$WC3" \
     "$STAGE/extract-names.txt" "$STAGE/extracted" 2>&1 | tee "$STAGE/extraction.log"
+# The extractor reports per-file failures but returns success overall. Count
+# selected and actually extracted audio before the converter removes sources.
+python3 - "$STAGE/audio-names.txt" "$STAGE/extracted" "$STAGE/audio-discovery.json" <<'PY'
+import json, pathlib, sys
+names, root, output = map(pathlib.Path, sys.argv[1:])
+selected = {'ogg': 0, 'mp3': 0}
+extracted = {'ogg': 0, 'mp3': 0}
+for name in names.read_text(encoding='utf-8').splitlines():
+    if not name:
+        continue
+    parts = name.replace('\\', '/').replace(':', '/').split('/')
+    if any(part in ('', '.', '..') for part in parts):
+        raise SystemExit('Unsafe extracted audio path in generated manifest.')
+    extension = pathlib.Path(parts[-1]).suffix.lower().lstrip('.')
+    if extension not in selected:
+        raise SystemExit('Unexpected extracted audio extension in generated manifest.')
+    selected[extension] += 1
+    file = root.joinpath(*parts)
+    if file.is_file() and file.stat().st_size:
+        extracted[extension] += 1
+data = {f'{ext}_{kind}': values[ext] for kind, values in [('selected', selected), ('extracted', extracted)] for ext in ('ogg', 'mp3')}
+with output.open('x', encoding='utf-8') as stream:
+    json.dump(data, stream, ensure_ascii=False)
+    stream.write('\n')
+for ext in ('ogg', 'mp3'):
+    print(f'{ext.upper()} listed/selected: {selected[ext]}; extracted: {extracted[ext]}')
+    if extracted[ext] < selected[ext]:
+        print(f'WARNING: {selected[ext] - extracted[ext]} listed {ext.upper()} files could not be extracted; see extraction.log.')
+PY
+# Run on the newly created stage only. The helper removes each original OGG
+# only after a successful validated WAV conversion; failure stops preparation.
+python3 - "$STAGE/extracted" <<'PY'
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+if root.is_symlink() or not root.is_dir() or root.name != 'extracted' or not root.parent.name.endswith('.stage'):
+    raise SystemExit('Refusing to mark an unexpected extraction stage: ' + str(root))
+with (root / '.wc3-audio-conversion-stage').open('x', encoding='ascii', newline='\n') as marker:
+    marker.write('wc3-fresh-extracted-stage-v1\n')
+PY
+python3 "$HERE/scripts/convert-extracted-audio.py" "$STAGE/extracted" \
+    --locale "$LOCALE" --remove-source
+python3 - "$STAGE/extracted/.wc3-audio-conversion.json" "$STAGE/audio-conversion.json" <<'PY'
+from pathlib import Path
+import shutil, sys
+src, dst = map(Path, sys.argv[1:])
+with src.open('rb') as input_file, dst.open('xb') as output_file:
+    shutil.copyfileobj(input_file, output_file)
+PY
+rm -- "$STAGE/extracted/.wc3-audio-conversion-stage" "$STAGE/extracted/.wc3-audio-conversion.json"
 python3 "$HERE/scripts/make-mirror.py" "$STAGE/extracted" "$OUT"
 
 # A successful extractor exit alone is not sufficient: it reports individual

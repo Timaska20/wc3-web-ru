@@ -10,12 +10,12 @@ INSTALL="$1"
 requested_output="$2"
 
 missing=()
-for tool in git make cmake g++ cc python3; do
+for tool in git make cmake g++ cc python3 ffmpeg ffprobe; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
 done
 if (( ${#missing[@]} )); then
     printf 'Не найдены инструменты: %s\n' "${missing[*]}" >&2
-    printf '%s\n' 'В Ubuntu/WSL установите их командой:' 'sudo apt update && sudo apt install -y git make cmake g++ python3 zlib1g-dev curl' >&2
+    printf '%s\n' 'В Ubuntu/WSL установите их командой:' 'sudo apt update && sudo apt install -y git make cmake g++ python3 zlib1g-dev curl ffmpeg' >&2
     exit 1
 fi
 
@@ -100,7 +100,7 @@ WC3_LOCALE=ruRU bash "$HERE/scripts/prepare-data.sh" "$INSTALL" "$WORK/raw" 2>&1
 import os, re, select, sys, time
 pending = b""
 next_notice = time.monotonic() + 15
-pattern = re.compile(r"(?:^\s*\.\.\.\s+\d+\s+files|^extract-list done:|^mirror:|^\[\s*\d+%\])")
+pattern = re.compile(r"(?:^\s*\.\.\.\s+\d+\s+files|^extract-list done:|^mirror:|^Audio converted/processed:|^\[\s*\d+%\])")
 while True:
     ready, _, _ = select.select([sys.stdin.buffer], [], [], max(0, next_notice-time.monotonic()))
     if ready:
@@ -142,24 +142,48 @@ cat "$WORK/models.log"
 
 # Retain the complete extraction log and a compact diagnostic summary in the
 # result. The user-provided input is never edited or published.
-python3 - "$WORK/raw.stage/extraction.log" "$WORK/result" <<'PY'
+python3 - "$WORK/raw.stage/extraction.log" "$WORK/raw.stage/audio-conversion.json" "$WORK/raw.stage/audio-discovery.json" "$WORK/result" <<'PY'
 import json, os, pathlib, shutil, sys
-log = pathlib.Path(sys.argv[1]); root = pathlib.Path(sys.argv[2]); dest = root / '.wc3-build'
+log = pathlib.Path(sys.argv[1]); audio_report = pathlib.Path(sys.argv[2]); discovery_report = pathlib.Path(sys.argv[3]); root = pathlib.Path(sys.argv[4]); dest = root / '.wc3-build'
 if not log.is_file(): raise SystemExit('Не найден полный журнал извлечения: ' + str(log))
+if not audio_report.is_file(): raise SystemExit('Не найден отчёт преобразования звука: ' + str(audio_report))
+if not discovery_report.is_file(): raise SystemExit('Не найден отчёт поиска звука: ' + str(discovery_report))
 dest.mkdir(mode=0o700)
 with log.open('rb') as src, (dest / 'extraction.log').open('xb') as target:
     shutil.copyfileobj(src, target)
 os.chmod(dest / 'extraction.log', 0o600)
-flac = sum(1 for p in root.rglob('*') if p.is_file() and p.suffix.lower() == '.flac' and p.stat().st_size)
-click = root / 'sound/interface/bigbuttonclick.flac'
-click_ok = click.is_file() and click.stat().st_size > 0
+with audio_report.open('rb') as src, (dest / 'audio-conversion.json').open('xb') as target:
+    shutil.copyfileobj(src, target)
+os.chmod(dest / 'audio-conversion.json', 0o600)
+with discovery_report.open('rb') as src, (dest / 'audio-discovery.json').open('xb') as target:
+    shutil.copyfileobj(src, target)
+os.chmod(dest / 'audio-discovery.json', 0o600)
+discovery = json.loads(discovery_report.read_text(encoding='utf-8'))
+conversion = json.loads(audio_report.read_text(encoding='utf-8'))
+selected = discovery['ogg_selected']; extracted = discovery['ogg_extracted']; converted = conversion['converted']
+mp3_selected = discovery['mp3_selected']; mp3_extracted = discovery['mp3_extracted']
+audio = [p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.flac', '.wav', '.mp3') and p.stat().st_size]
+flac = sum(p.suffix.lower() == '.flac' for p in audio)
+wav = sum(p.suffix.lower() == '.wav' for p in audio)
+mp3 = sum(p.suffix.lower() == '.mp3' for p in audio)
+click_candidates = [root / ('sound/interface/bigbuttonclick' + ext) for ext in ('.flac', '.wav')]
+click_ok = any(p.is_file() and p.stat().st_size > 0 for p in click_candidates)
 report = json.loads((root / '.mdx-conversion-report.json').read_text(encoding='utf-8'))
 counts = report['counts']; unchanged = counts['unchanged']
-messages = [f'Непустых FLAC: {flac}',
-            'sound/interface/bigbuttonclick.flac: ' + ('найден' if click_ok else 'отсутствует или пуст'),
+messages = [f'OGG найдено и выбрано: {selected}',
+            f'OGG извлечено: {extracted}',
+            f'WAV преобразовано: {converted}',
+            f'MP3 найдено и выбрано: {mp3_selected}',
+            f'MP3 извлечено: {mp3_extracted}',
+            f'Непустых FLAC: {flac}',
+            f'Непустых WAV: {wav}',
+            f'Непустых MP3: {mp3}',
+            'sound/interface/bigbuttonclick (.flac или .wav): ' + ('найден' if click_ok else 'отсутствует или пуст'),
             f'Непреобразованных моделей: {unchanged}',
             'Конвертация моделей экспериментальная; для некоторых моделей потеряна интенсивность теней источников света.']
-if not flac or not click_ok: messages.append('ПРЕДУПРЕЖДЕНИЕ: звук может не работать; проверьте extraction.log.')
+if not (flac or wav or mp3) or not click_ok: messages.append('ПРЕДУПРЕЖДЕНИЕ: звук может не работать; проверьте extraction.log.')
+if extracted < selected: messages.append(f'ПРЕДУПРЕЖДЕНИЕ: не извлечено OGG: {selected - extracted}; см. extraction.log.')
+if mp3_extracted < mp3_selected: messages.append(f'ПРЕДУПРЕЖДЕНИЕ: не извлечено MP3: {mp3_selected - mp3_extracted}; см. extraction.log.')
 if unchanged: messages.append('ПРЕДУПРЕЖДЕНИЕ: некоторые модели остались неподдерживаемыми; см. .mdx-conversion-report.json.')
 text = '\n'.join(messages) + '\n'
 (dest / 'summary.txt').write_text(text, encoding='utf-8')

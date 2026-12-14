@@ -20,7 +20,7 @@ wsl --install -d Ubuntu
 
 ```bash
 sudo apt update
-sudo apt install -y git cmake build-essential python3 zlib1g-dev
+sudo apt install -y git cmake build-essential python3 zlib1g-dev ffmpeg
 cd "$HOME"
 git clone https://github.com/Timaska20/wc3-web-ru.git
 cd wc3-web-ru
