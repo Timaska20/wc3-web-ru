@@ -1,0 +1,1219 @@
+diff --git a/common/world.c b/common/world.c
+index 933d98e..066623b 100644
+--- a/common/world.c
++++ b/common/world.c
+@@ -60,6 +60,22 @@ static uint32_t SFileBytesRemaining(handle_t file) {
+     return size - position;
+ }
+ 
++/* W3I v39 extensions must be skipped exactly and bounded. */
++static bool W3ISkip(handle_t file, uint32_t size) {
++    uint8_t bytes[40];
++    if (size > sizeof(bytes) || SFileBytesRemaining(file) < size) return false;
++    return SFileReadFile(file, bytes, size, NULL, NULL);
++}
++
++static bool W3IReadCount(handle_t file, uint32_t *count, uint32_t min_bytes, uint32_t limit) {
++    uint32_t value = 0;
++    *count = 0;
++    if (SFileBytesRemaining(file) < 4 || !SFileReadFile(file, &value, 4, NULL, NULL)) return false;
++    if (value > limit || (min_bytes && value > SFileBytesRemaining(file) / min_bytes)) return false;
++    *count = value;
++    return true;
++}
++
+ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only) {
+     handle_t file;
+ 
+@@ -87,6 +103,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+     SFileReadFile(file, &info->flags, sizeof(uint32_t), NULL, NULL);
+     SFileReadFile(file, &info->mainGroundType, sizeof(char), NULL, NULL);
+     SFileReadFile(file, &info->campaignBackgroundNumber, sizeof(uint32_t), NULL, NULL);
++    if (info->fileFormat >= 39 && !W3ISkip(file, 4)) { SFileCloseFile(file); return false; } /* loading-screen crest */
+     if (info->fileFormat >= 25) {
+         SFileReadString(file, &info->loadingScreenModel);
+     }
+@@ -110,6 +127,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         SFileReadFile(file, &info->fogEndZ, sizeof(float), NULL, NULL);
+         SFileReadFile(file, &info->fogDensity, sizeof(float), NULL, NULL);
+         SFileReadFile(file, &info->fogColor, sizeof(color32_t), NULL, NULL);
++        if (info->fileFormat >= 39 && !W3ISkip(file, 24)) { SFileCloseFile(file); return false; } /* extended fog */
+         SFileReadFile(file, &info->weatherID, sizeof(uint32_t), NULL, NULL);
+         SFileReadString(file, &info->soundEnvironment);
+         SFileReadFile(file, &info->lightEnvironmentTileset, sizeof(uint8_t), NULL, NULL);
+@@ -129,9 +147,10 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+     if (info->fileFormat >= 33) {
+         SFileReadFile(file, &info->minimumZoomOverride, sizeof(uint32_t), NULL, NULL);
+     }
++    if (info->fileFormat >= 39 && !W3ISkip(file, 40)) { SFileCloseFile(file); return false; } /* water controls */
+ 
+     uint32_t num_players = 0;
+-    SFileReadFile(file, &num_players, sizeof(uint32_t), NULL, NULL);
++    if (!W3IReadCount(file, &num_players, 33, 32)) { fprintf(stderr, "W3I invalid player count\n"); SFileCloseFile(file); return false; }
+     FOR_LOOP(i, num_players) {
+         uint32_t playerNumber = 0;
+         mapPlayer_t scratch = { 0 };
+@@ -142,6 +161,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         player->used = true;
+         SFileReadFile(file, &player->playerType, sizeof(playerType_t), NULL, NULL);
+         SFileReadFile(file, &player->playerRace, sizeof(playerRace_t), NULL, NULL);
++        if (info->fileFormat >= 39 && info->gameVersionMajor >= 3 && !W3ISkip(file, 4)) { SFileCloseFile(file); return false; } /* HUD skin */
+         SFileReadFile(file, &player->flags, sizeof(uint32_t), NULL, NULL);
+         SFileReadString(file, &player->playerName);
+         SFileReadFile(file, &player->startingPosition, sizeof(vec2_t), NULL, NULL);
+@@ -154,7 +174,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         SAFE_DELETE(scratch.playerName, MemFree);
+     }
+ 
+-    SFileReadFile(file, &info->num_teams, sizeof(uint32_t), NULL, NULL);
++    if (!W3IReadCount(file, &info->num_teams, 9, 32)) { fprintf(stderr, "W3I invalid team count\n"); SFileCloseFile(file); return false; }
+     info->teams = MemAlloc(sizeof(mapTeam_t) * info->num_teams);
+     FOR_LOOP(i, info->num_teams) {
+         mapTeam_t *force = &info->teams[i];
+@@ -167,7 +187,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         SFileCloseFile(file);
+         return true;
+     }
+-    SFileReadFile(file, &info->num_upgradeAvailabilities, sizeof(uint32_t), NULL, NULL);
++    if (!W3IReadCount(file, &info->num_upgradeAvailabilities, 16, 65536)) { fprintf(stderr, "W3I invalid info->num_upgradeAvailabilities count\n"); SFileCloseFile(file); return false; }
+     info->upgradeAvailabilities = MemAlloc(sizeof(mapUpgradeAvailability_t) * info->num_upgradeAvailabilities);
+     FOR_LOOP(i, info->num_upgradeAvailabilities) {
+         mapUpgradeAvailability_t *upgrade = &info->upgradeAvailabilities[i];
+@@ -181,7 +201,7 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         SFileCloseFile(file);
+         return true;
+     }
+-    SFileReadFile(file, &info->num_techAvailabilities, sizeof(uint32_t), NULL, NULL);
++    if (!W3IReadCount(file, &info->num_techAvailabilities, 8, 65536)) { fprintf(stderr, "W3I invalid info->num_techAvailabilities count\n"); SFileCloseFile(file); return false; }
+     info->techAvailabilities = MemAlloc(sizeof(mapTechAvailability_t) * info->num_techAvailabilities);
+     FOR_LOOP(i, info->num_techAvailabilities) {
+         mapTechAvailability_t *tech = &info->techAvailabilities[i];
+@@ -193,13 +213,13 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+         SFileCloseFile(file);
+         return true;
+     }
+-    SFileReadFile(file, &info->num_randomUnits, sizeof(uint32_t), NULL, NULL);
++    if (!W3IReadCount(file, &info->num_randomUnits, 13, 65536)) { fprintf(stderr, "W3I invalid info->num_randomUnits count\n"); SFileCloseFile(file); return false; }
+     info->randomUnits = MemAlloc(sizeof(mapRandomUnitTable_t) * info->num_randomUnits);
+     FOR_LOOP(i, info->num_randomUnits) {
+         mapRandomUnitTable_t *table = &info->randomUnits[i];
+         SFileReadFile(file, &table->tableNumber, sizeof(uint32_t), NULL, NULL);
+         SFileReadString(file, &table->tableName);
+-        SFileReadFile(file, &table->num_positions, sizeof(uint32_t), NULL, NULL);
++        if (!W3IReadCount(file, &table->num_positions, 4, 65536)) { fprintf(stderr, "W3I invalid table->num_positions count\n"); SFileCloseFile(file); return false; }
+         if (table->num_positions > 0) {
+             table->positionTypes = MemAlloc(sizeof(mapRandomGroupPositionType_t) * table->num_positions);
+             SFileReadFile(file,
+@@ -208,7 +228,14 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+                           NULL,
+                           NULL);
+         }
+-        SFileReadFile(file, &table->num_units, sizeof(uint32_t), NULL, NULL);
++        if (!W3IReadCount(file, &table->num_units, 4, 65536)) { fprintf(stderr, "W3I invalid table->num_units count\n"); SFileCloseFile(file); return false; }
++        /* Each random-unit row contains chance plus one ID per position. */
++        if (table->num_units > SFileBytesRemaining(file) / (4u + 4u * table->num_positions)) {
++            fprintf(stderr, "W3I invalid random-unit table payload\n");
++            table->num_units = 0; /* No unit array was allocated; keep cleanup safe. */
++            SFileCloseFile(file);
++            return false;
++        }
+         if (table->num_units > 0) {
+             table->units = MemAlloc(sizeof(mapRandomUnit_t) * table->num_units);
+         }
+@@ -223,19 +250,19 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+     }
+ 
+     if (info->fileFormat >= 25 && SFileBytesRemaining(file) > 1) {
+-        SFileReadFile(file, &info->num_randomItems, sizeof(uint32_t), NULL, NULL);
++        if (!W3IReadCount(file, &info->num_randomItems, 9, 65536)) { fprintf(stderr, "W3I invalid info->num_randomItems count\n"); SFileCloseFile(file); return false; }
+         info->randomItems = MemAlloc(sizeof(mapRandomItemTable_t) * info->num_randomItems);
+         FOR_LOOP(i, info->num_randomItems) {
+             mapRandomItemTable_t *table = &info->randomItems[i];
+             SFileReadFile(file, &table->tableNumber, sizeof(uint32_t), NULL, NULL);
+             SFileReadString(file, &table->tableName);
+-            SFileReadFile(file, &table->num_sets, sizeof(uint32_t), NULL, NULL);
++            if (!W3IReadCount(file, &table->num_sets, 4, 65536)) { fprintf(stderr, "W3I invalid table->num_sets count\n"); SFileCloseFile(file); return false; }
+             if (table->num_sets > 0) {
+                 table->sets = MemAlloc(sizeof(mapRandomItemSet_t) * table->num_sets);
+             }
+             FOR_LOOP(j, table->num_sets) {
+                 mapRandomItemSet_t *set = &table->sets[j];
+-                SFileReadFile(file, &set->num_items, sizeof(uint32_t), NULL, NULL);
++                if (!W3IReadCount(file, &set->num_items, 8, 65536)) { fprintf(stderr, "W3I invalid set->num_items count\n"); SFileCloseFile(file); return false; }
+                 if (set->num_items > 0) {
+                     set->items = MemAlloc(sizeof(mapRandomItem_t) * set->num_items);
+                     SFileReadFile(file, set->items, sizeof(mapRandomItem_t) * set->num_items, NULL, NULL);
+@@ -248,8 +275,11 @@ static bool CM_ReadInfoInto(handle_t archive, mapInfo_t *info, bool setup_only)
+     return true;
+ }
+ 
++static bool cm_map_info_failed;
++
+ static void __attribute__((unused)) CM_ReadInfo(handle_t archive) {
+-    CM_ReadInfoInto(archive, &world.info, false);
++    cm_map_info_failed = !CM_ReadInfoInto(archive, &world.info, false);
++    if (cm_map_info_failed) fprintf(stderr, "CM_ReadInfo: missing, malformed or unsupported war3map.w3i\n");
+ }
+ 
+ void CM_FreeMapInfo(mapInfo_t *mapInfo) {
+@@ -308,6 +338,8 @@ void CM_FreeMapInfo(mapInfo_t *mapInfo) {
+ 
+ #define CM_PLACEMENT_ROC_VERSION 7
+ #define CM_PLACEMENT_TFT_VERSION 8
++#define CM_PLACEMENT_REFORGED12_VERSION 12
++#define CM_PLACEMENT_REFORGED13_VERSION 13
+ #define CM_DOO_MAGIC MAKEFOURCC('W', '3', 'd', 'o')
+ #define CM_DROPPABLE_ITEM_DISK_SIZE 8
+ #define CM_INVENTORY_ITEM_DISK_SIZE 8
+@@ -318,8 +350,26 @@ typedef struct {
+     uint32_t subversion;
+     uint32_t count;
+     bool tft;
++    bool skins;
+ } cmPlacementHeader_t;
+ 
++static bool cm_placement_failed = false;
++
++static bool CM_PlacementReadExact(handle_t file, void *out, uint32_t n) {
++    uint32_t actual = 0;
++    return SFileReadFile(file, out, n, &actual, NULL) && actual == n;
++}
++
++static bool CM_PlacementSkip(handle_t file, uint32_t n) {
++    uint8_t data[64];
++    while (n) {
++        uint32_t chunk = n < sizeof(data) ? n : sizeof(data);
++        if (!CM_PlacementReadExact(file, data, chunk)) return false;
++        n -= chunk;
++    }
++    return true;
++}
++
+ static bool CM_ReadPlacementHeader(handle_t file, cstring_t filename, cmPlacementHeader_t *header) {
+     uint32_t magic;
+ 
+@@ -339,7 +389,9 @@ static bool CM_ReadPlacementHeader(handle_t file, cstring_t filename, cmPlacemen
+         return false;
+     }
+     if (header->version != CM_PLACEMENT_ROC_VERSION &&
+-        header->version != CM_PLACEMENT_TFT_VERSION) {
++        header->version != CM_PLACEMENT_TFT_VERSION &&
++        header->version != CM_PLACEMENT_REFORGED12_VERSION &&
++        header->version != CM_PLACEMENT_REFORGED13_VERSION) {
+         fprintf(stderr,
+                 "CM_ReadPlacementHeader: unsupported %s version %u subversion %u\n",
+                 filename,
+@@ -347,7 +399,16 @@ static bool CM_ReadPlacementHeader(handle_t file, cstring_t filename, cmPlacemen
+                 (unsigned)header->subversion);
+         return false;
+     }
+-    header->tft = header->version == CM_PLACEMENT_TFT_VERSION;
++    /* All records have at least the 36-byte id/transform prefix.  This bound
++     * prevents malformed header counts from triggering unbounded loops. */
++    if (header->count > SFileBytesRemaining(file) / 36) {
++        fprintf(stderr, "CM_ReadPlacementHeader: impossible %s count %u\n", filename, (unsigned)header->count);
++        return false;
++    }
++    header->tft = header->version >= CM_PLACEMENT_TFT_VERSION;
++    header->skins = header->version >= CM_PLACEMENT_REFORGED12_VERSION ||
++        (world.info.fileFormat >= 28 &&
++         world.info.gameVersionMajor * 100 + world.info.gameVersionMinor >= 132);
+     return true;
+ }
+ 
+@@ -462,13 +523,17 @@ static void __attribute__((unused)) CM_ReadDoodads(handle_t archive) {
+         return;
+     }
+     if (!CM_ReadPlacementHeader(file, "war3map.doo", &header)) {
++        cm_placement_failed = true;
+         SFileCloseFile(file);
+         return;
+     }
+ 
+-    FOR_LOOP(index, header.count) {
++    uint32_t index = 0, empty_slots = 0;
++    while (index < header.count) {
+         uint32_t count;
+         doodad_t *doodad = MemAlloc(sizeof(doodad_t));
++        if (!doodad) break;
++        memset(doodad, 0, sizeof(*doodad));
+         char context[128];
+ 
+         snprintf(context, sizeof(context), "war3map.doo doodad %u", (unsigned)index);
+@@ -479,15 +544,30 @@ static void __attribute__((unused)) CM_ReadDoodads(handle_t archive) {
+         doodad->droppedItemSetPtr = (uint32_t)-1;
+         doodad->goldAmount = 12500;
+         doodad->targetAcquisition = -1.0f;
+-        SFileReadFile(file, &doodad->doodID, sizeof(uint32_t), NULL, NULL);
+-        SFileReadFile(file, &doodad->variation, sizeof(uint32_t), NULL, NULL);
+-        SFileReadFile(file, &doodad->position, sizeof(vec3_t), NULL, NULL);
+-        SFileReadFile(file, &doodad->angle, sizeof(float), NULL, NULL);
+-        SFileReadFile(file, &doodad->scale, sizeof(vec3_t), NULL, NULL);
+-        SFileReadFile(file, &doodad->flags, sizeof(uint8_t), NULL, NULL);
+-        SFileReadFile(file, &doodad->treeLife, sizeof(uint8_t), NULL, NULL);
++        if (!CM_PlacementReadExact(file, &doodad->doodID, sizeof(uint32_t))) { MemFree(doodad); break; }
++        if (header.version >= 12 && doodad->doodID <= 1) {
++            /* Observed 36-byte zero-rawcode slots are not included in count. */
++            bool ok = ++empty_slots <= SFileGetFileSize(file, NULL) / 36 && CM_PlacementSkip(file, 32);
++            MemFree(doodad);
++            if (!ok) { fprintf(stderr, "CM_ReadDoodads: invalid empty placement\n"); break; }
++            continue;
++        }
++        if (!CM_PlacementReadExact(file, &doodad->variation, sizeof(uint32_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
++        if (!CM_PlacementReadExact(file, &doodad->position, sizeof(vec3_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
++        if (!CM_PlacementReadExact(file, &doodad->angle, sizeof(float))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
++        if (!CM_PlacementReadExact(file, &doodad->scale, sizeof(vec3_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
++        if (header.skins) {
++            uint32_t skin;
++            if (!CM_PlacementReadExact(file, &skin, 4) || skin != doodad->doodID) {
++                fprintf(stderr, "CM_ReadDoodads: unsupported or truncated skin at %u\n", (unsigned)index);
++                MemFree(doodad); break;
++            }
++        }
++        if (header.version >= 12 && !CM_PlacementSkip(file, 4)) { MemFree(doodad); break; }
++        if (!CM_PlacementReadExact(file, &doodad->flags, sizeof(uint8_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
++        if (!CM_PlacementReadExact(file, &doodad->treeLife, sizeof(uint8_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
+         if (header.tft) {
+-            SFileReadFile(file, &doodad->droppedItemSetPtr, sizeof(uint32_t), NULL, NULL);
++            if (!CM_PlacementReadExact(file, &doodad->droppedItemSetPtr, sizeof(uint32_t))) { CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break; }
+             if (!CM_ReadDroppedItemSets(file, &count, &doodad->droppableItemSets, context)) {
+                 CM_FreeDoodadPlacementData(doodad);
+                 MemFree(doodad);
+@@ -495,15 +575,48 @@ static void __attribute__((unused)) CM_ReadDoodads(handle_t archive) {
+             }
+             doodad->num_droppedItemSets = count;
+         }
+-        SFileReadFile(file, &doodad->unitID, sizeof(uint32_t), NULL, NULL);
+-        
++        if (!CM_PlacementReadExact(file, &doodad->unitID, sizeof(uint32_t)) ||
++            (header.version >= 12 && !CM_PlacementSkip(file, header.version == 12 ? 12 : 16))) {
++            fprintf(stderr, "CM_ReadDoodads: truncated extension at %u\n", (unsigned)index);
++            CM_FreeDoodadPlacementData(doodad); MemFree(doodad); break;
++        }
+         ADD_TO_LIST(doodad, world.doodads);
++        index++;
++    }
++
++    if (index != header.count) cm_placement_failed = true;
++
++    /* Newer maps can append 36-byte non-placement slots before the special
++     * section. A special-section candidate must consume the entire remainder.
++     * Reject ambiguous tails where two different slot counts both fit. */
++    if (!cm_placement_failed && header.version >= 12 && SFileBytesRemaining(file) > 0) {
++        uint32_t start = SFileSetFilePointer(file, 0, 0, FILE_CURRENT);
++        uint32_t remain = SFileBytesRemaining(file), offset = 0, selected = 0, matches = 0;
++        while (offset <= remain && remain - offset >= 8) {
++            uint32_t pair[2];
++            uint64_t position = (uint64_t)start + offset;
++            if (position > INT32_MAX || SFileSetFilePointer(file, (int32_t)position, NULL, FILE_BEGIN) != position ||
++                !CM_PlacementReadExact(file, pair, sizeof(pair))) { cm_placement_failed = true; break; }
++            if (pair[0] == 0 && (uint64_t)(remain - offset) == 8ull + (uint64_t)pair[1] * 16ull) {
++                selected = offset;
++                matches++;
++            }
++            if (remain - offset < 44 || pair[0] > 1) break;
++            offset += 36;
++        }
++        if (!cm_placement_failed && matches == 1 && (uint64_t)start + selected <= INT32_MAX) {
++            uint32_t target = start + selected;
++            if (SFileSetFilePointer(file, (int32_t)target, NULL, FILE_BEGIN) != target) cm_placement_failed = true;
++        } else {
++            fprintf(stderr, "CM_ReadDoodads: unsupported or ambiguous placement tail\n");
++            cm_placement_failed = true;
++        }
+     }
+ 
+     /* The tail of war3map.doo stores cliff/special doodads separately from
+      * regular placements. Their X/Y are W3E vertex coordinates, not world
+      * coordinates, and their model orientation/scale come from Doodads.slk. */
+-    if (world.map && world.map->vertices) {
++    if (!cm_placement_failed && world.map && world.map->vertices) {
+         uint32_t special_version, special_count;
+         if (SFileReadFile(file, &special_version, sizeof(special_version), NULL, NULL) &&
+             SFileReadFile(file, &special_count, sizeof(special_count), NULL, NULL) &&
+@@ -544,6 +657,10 @@ static void __attribute__((unused)) CM_ReadDoodads(handle_t archive) {
+         }
+     }
+ 
++    if (world.map && world.map->vertices && SFileBytesRemaining(file) != 0) {
++        fprintf(stderr, "CM_ReadDoodads: unsupported or incomplete tail: %u bytes\n", (unsigned)SFileBytesRemaining(file));
++        cm_placement_failed = true;
++    }
+     SFileCloseFile(file);
+ }
+ 
+@@ -598,19 +715,27 @@ static bool CM_ReadUnit(handle_t file, struct Doodad *unit, cmPlacementHeader_t
+ 
+     snprintf(context, sizeof(context), "war3mapUnits.doo unit %u", (unsigned)index);
+ 
+-    SFileReadFile(file, &unit->doodID, sizeof(uint32_t), NULL, NULL);
+-    SFileReadFile(file, &unit->variation, sizeof(uint32_t), NULL, NULL);
+-    SFileReadFile(file, &unit->position, sizeof(vec3_t), NULL, NULL);
+-    SFileReadFile(file, &unit->angle, sizeof(float), NULL, NULL);
+-    SFileReadFile(file, &unit->scale, sizeof(vec3_t), NULL, NULL);
+-    SFileReadFile(file, &unit->flags, sizeof(uint8_t), NULL, NULL);
+-    SFileReadFile(file, &unit->player, sizeof(uint32_t), NULL, NULL);
+-    SFileReadFile(file, &unit->unknown1, sizeof(uint8_t), NULL, NULL);
+-    SFileReadFile(file, &unit->unknown2, sizeof(uint8_t), NULL, NULL);
+-    SFileReadFile(file, &unit->hitPoints, sizeof(uint32_t), NULL, NULL); // (-1 = use default)
+-    SFileReadFile(file, &unit->manaPoints, sizeof(uint32_t), NULL, NULL); // (-1 = use default, 0 = unit doesn't have mana)
+-    if (header->tft) {
+-        SFileReadFile(file, &unit->droppedItemSetPtr, sizeof(uint32_t), NULL, NULL);
++    if (!CM_PlacementReadExact(file, &unit->doodID, sizeof(uint32_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->variation, sizeof(uint32_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->position, sizeof(vec3_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->angle, sizeof(float))) return false;
++    if (!CM_PlacementReadExact(file, &unit->scale, sizeof(vec3_t))) return false;
++    if (header->skins) {
++        uint32_t skin;
++        if (!CM_PlacementReadExact(file, &skin, 4) || skin != unit->doodID) {
++            fprintf(stderr, "CM_ReadUnit: unsupported or truncated skin at %u\n", (unsigned)index);
++            return false;
++        }
++    }
++    if (header->version >= 12 && !CM_PlacementSkip(file, 4)) return false;
++    if (!CM_PlacementReadExact(file, &unit->flags, sizeof(uint8_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->player, sizeof(uint32_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->unknown1, sizeof(uint8_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->unknown2, sizeof(uint8_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->hitPoints, sizeof(uint32_t))) return false; // (-1 = use default)
++    if (!CM_PlacementReadExact(file, &unit->manaPoints, sizeof(uint32_t))) return false; // (-1 = use default, 0 = unit doesn't have mana)
++    if (header->subversion >= 11) {
++        if (!CM_PlacementReadExact(file, &unit->droppedItemSetPtr, sizeof(uint32_t))) return false;
+     } else {
+         unit->droppedItemSetPtr = (uint32_t)-1;
+     }
+@@ -618,16 +743,16 @@ static bool CM_ReadUnit(handle_t file, struct Doodad *unit, cmPlacementHeader_t
+         return false;
+     }
+ 
+-    SFileReadFile(file, &unit->goldAmount, sizeof(uint32_t), NULL, NULL); // (default = 12500)
+-    SFileReadFile(file, &unit->targetAcquisition, sizeof(float), NULL, NULL); // (-1 = normal, -2 = camp)
++    if (!CM_PlacementReadExact(file, &unit->goldAmount, sizeof(uint32_t))) return false; // (default = 12500)
++    if (!CM_PlacementReadExact(file, &unit->targetAcquisition, sizeof(float))) return false; // (-1 = normal, -2 = camp)
+ 
+     // war3mapUnits.doo stores only the file-format hero fields here.  The
+     // runtime doodadHero_t has extra state, so do not read sizeof(hero).
+-    SFileReadFile(file, &unit->hero.level, sizeof(uint32_t), NULL, NULL);
+-    if (header->tft) {
+-        SFileReadFile(file, &unit->hero.str, sizeof(uint32_t), NULL, NULL);
+-        SFileReadFile(file, &unit->hero.agi, sizeof(uint32_t), NULL, NULL);
+-        SFileReadFile(file, &unit->hero.intel, sizeof(uint32_t), NULL, NULL);
++    if (!CM_PlacementReadExact(file, &unit->hero.level, sizeof(uint32_t))) return false;
++    if (header->subversion >= 11) {
++        if (!CM_PlacementReadExact(file, &unit->hero.str, sizeof(uint32_t))) return false;
++        if (!CM_PlacementReadExact(file, &unit->hero.agi, sizeof(uint32_t))) return false;
++        if (!CM_PlacementReadExact(file, &unit->hero.intel, sizeof(uint32_t))) return false;
+     }
+     unit->hero.xp = 0;
+     unit->hero.suspend_xp = false;
+@@ -641,17 +766,17 @@ static bool CM_ReadUnit(handle_t file, struct Doodad *unit, cmPlacementHeader_t
+         return false;
+     }
+ 
+-    SFileReadFile(file, &unit->randomUnitFlag, sizeof(uint32_t), NULL, NULL); // "r" (for uDNR units and iDNR items)
++    if (!CM_PlacementReadExact(file, &unit->randomUnitFlag, sizeof(uint32_t))) return false; // "r" (for uDNR units and iDNR items)
+ 
+     switch ((int32_t)unit->randomUnitFlag) {
+         case -1:
+             break;
+         case 0:
+-            SFileReadFile(file, &unit->levelOfRandomItem, sizeof(uint32_t), NULL, NULL);
++            if (!CM_PlacementReadExact(file, &unit->levelOfRandomItem, sizeof(uint32_t))) return false;
+             break;
+         case 1:
+-            SFileReadFile(file, &unit->randomUnitGroupNumber, sizeof(uint32_t), NULL, NULL);
+-            SFileReadFile(file, &unit->randomUnitPositionNumber, sizeof(uint32_t), NULL, NULL);
++            if (!CM_PlacementReadExact(file, &unit->randomUnitGroupNumber, sizeof(uint32_t))) return false;
++            if (!CM_PlacementReadExact(file, &unit->randomUnitPositionNumber, sizeof(uint32_t))) return false;
+             break;
+         case 2:
+             snprintf(array_context, sizeof(array_context), "%s random unit choices", context);
+@@ -666,9 +791,10 @@ static bool CM_ReadUnit(handle_t file, struct Doodad *unit, cmPlacementHeader_t
+                     context);
+             return false;
+     }
+-    SFileReadFile(file, &unit->color, sizeof(uint32_t), NULL, NULL);
+-    SFileReadFile(file, &unit->waygate, sizeof(uint32_t), NULL, NULL);
+-    SFileReadFile(file, &unit->unitID, sizeof(uint32_t), NULL, NULL);
++    if (!CM_PlacementReadExact(file, &unit->color, sizeof(uint32_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->waygate, sizeof(uint32_t))) return false;
++    if (!CM_PlacementReadExact(file, &unit->unitID, sizeof(uint32_t))) return false;
++    if (header->version >= 12 && !CM_PlacementSkip(file, 12)) return false;
+     return true;
+ }
+ 
+@@ -681,13 +807,17 @@ static void __attribute__((unused)) CM_ReadUnitDoodads(handle_t archive) {
+         return;
+     }
+     if (!CM_ReadPlacementHeader(file, "war3mapUnits.doo", &header)) {
++        cm_placement_failed = true;
+         SFileCloseFile(file);
+         return;
+     }
+ 
+     FOR_LOOP(index, header.count) {
+         doodad_t *doodad = MemAlloc(sizeof(doodad_t));
++        if (!doodad) { cm_placement_failed = true; break; }
++        memset(doodad, 0, sizeof(*doodad));
+         if (!CM_ReadUnit(file, doodad, &header, index)) {
++            cm_placement_failed = true;
+             CM_FreeDoodadPlacementData(doodad);
+             MemFree(doodad);
+             break;
+@@ -695,6 +825,11 @@ static void __attribute__((unused)) CM_ReadUnitDoodads(handle_t archive) {
+         ADD_TO_LIST(doodad, world.doodads);
+     }
+ 
++    if (SFileBytesRemaining(file) != 0) {
++        fprintf(stderr, "CM_ReadUnitDoodads: unsupported or incomplete tail: %u bytes\
++", (unsigned)SFileBytesRemaining(file));
++        cm_placement_failed = true;
++    }
+     SFileCloseFile(file);
+ }
+ 
+@@ -764,199 +899,146 @@ static void __attribute__((unused)) CM_ReadHeightmap(handle_t archive) {
+     SFileCloseFile(file);
+ }
+ 
+-void CM_ReadModification(handle_t file, unitModification_t *mod) {
+-    SFileReadFile(file, &mod->modID, 4, NULL, NULL);
+-    SFileReadFile(file, &mod->type, 4, NULL, NULL);
+-    mod->level = 0;
+-    mod->dataPointer = 0;
+-    uint32_t strlength = 0;
++/* Warcraft object overrides: v3 adds a variable array of metadata words
++ * between the two object IDs and the modification count. */
++static void CM_FreeObjectOverrides(unitData_t *objects, uint32_t count) {
++    if (!objects) return;
++    FOR_LOOP(i, count) {
++        FOR_LOOP(j, objects[i].numbeOfModifications) {
++            if (objects[i].modifications[j].data) MemFree(objects[i].modifications[j].data);
++        }
++        if (objects[i].modifications) MemFree(objects[i].modifications);
++    }
++    MemFree(objects);
++}
++
++static bool CM_ReadObjectString(handle_t file, handle_t *result) {
++    uint32_t start = SFileSetFilePointer(file, 0, 0, FILE_CURRENT);
++    uint32_t remaining = SFileBytesRemaining(file);
++    uint32_t limit = remaining < 1048576 ? remaining : 1048576;
++    uint8_t ch = 0;
++    uint32_t len = 0;
++    *result = NULL;
++    while (len < limit) {
++        if (!SFileReadFile(file, &ch, 1, NULL, NULL)) return false;
++        ++len;
++        if (ch == 0) break;
++    }
++    if (!len || ch != 0) return false;
++    SFileSetFilePointer(file, (int32_t)start, NULL, FILE_BEGIN);
++    *result = MemAlloc(len);
++    if (!*result) return false;
++    if (!SFileReadFile(file, *result, len, NULL, NULL)) { MemFree(*result); *result=NULL; return false; }
++    return true;
++}
++
++static bool CM_ReadObjectModificationSafe(handle_t file, unitModification_t *mod, bool extended) {
++    uint32_t token;
++    if (!SFileReadFile(file, &mod->modID, 4, NULL, NULL) ||
++        !SFileReadFile(file, &mod->type, 4, NULL, NULL)) return false;
++    if (extended && (!SFileReadFile(file, &mod->level, 4, NULL, NULL) ||
++                     !SFileReadFile(file, &mod->dataPointer, 4, NULL, NULL))) return false;
+     switch (mod->type) {
+-        case mod_int:
+-        case mod_real:
+-        case mod_unreal:
++        case mod_int: case mod_real: case mod_unreal:
+             mod->data = MemAlloc(4);
+-            SFileReadFile(file, mod->data, 4, NULL, NULL);
++            if (!mod->data || !SFileReadFile(file, mod->data, 4, NULL, NULL)) return false;
+             break;
+-        case mod_bool:
+-        case mod_char:
++        case mod_bool: case mod_char:
+             mod->data = MemAlloc(1);
+-            SFileReadFile(file, mod->data, 1, NULL, NULL);
++            if (!mod->data || !SFileReadFile(file, mod->data, 1, NULL, NULL)) return false;
+             break;
+-        case mod_string:
+-        case mod_unitList:
+-        case mod_itemList:
+-        case mod_regenType:
+-        case mod_attackType:
+-        case mod_weaponType:
+-        case mod_targetType:
+-        case mod_moveType:
+-        case mod_defenseType:
+-        case mod_pathingTexture:
+-        case mod_upgradeList:
+-        case mod_stringList:
+-        case mod_abilityList:
+-        case mod_heroAbilityList:
+-        case mod_missileArt:
+-        case mod_attributeType:
+-        case mod_attackBits:
+-            strlength = SFileReadStringLength(file);
+-            mod->data = MemAlloc(strlength);
+-            SFileReadFile(file, mod->data, strlength, NULL, NULL);
++        case mod_string: case mod_unitList: case mod_itemList: case mod_regenType:
++        case mod_attackType: case mod_weaponType: case mod_targetType: case mod_moveType:
++        case mod_defenseType: case mod_pathingTexture: case mod_upgradeList: case mod_stringList:
++        case mod_abilityList: case mod_heroAbilityList: case mod_missileArt:
++        case mod_attributeType: case mod_attackBits:
++            if (!CM_ReadObjectString(file, &mod->data)) return false;
+             break;
+         default:
+-            assert(false);
+-            break;
++            fprintf(stderr, "Unknown map object modification type %u\n", (unsigned)mod->type);
++            return false;
+     }
++    return SFileReadFile(file, &token, 4, NULL, NULL);
+ }
+ 
+-static unitData_t *CM_ReadObjectOverrides(handle_t file, uint32_t *numObjects) {
+-    uint32_t unknown;
+-    SFileReadFile(file, numObjects, 4, NULL, NULL);
+-    unitData_t *objects = MemAlloc(*numObjects * sizeof(unitData_t));
+-    for (unitData_t *object = objects; object - objects < *numObjects; object++) {
+-        SFileReadFile(file, &object->originalUnitID, 4, NULL, NULL);
+-        SFileReadFile(file, &object->newUnitID, 4, NULL, NULL);
+-        SFileReadFile(file, &object->numbeOfModifications, 4, NULL, NULL);
+-        object->modifications = MemAlloc(object->numbeOfModifications * sizeof(unitModification_t));
+-        FOR_LOOP(j, object->numbeOfModifications) {
+-            CM_ReadModification(file, &object->modifications[j]);
+-            SFileReadFile(file, &unknown, 4, NULL, NULL);
++static bool CM_ReadObjectOverrideTable(handle_t file, uint32_t version, bool extended,
++                                       uint32_t *count_out, unitData_t **out) {
++    uint32_t count=0;
++    unitData_t *objects=NULL;
++    *count_out=0; *out=NULL;
++    if (!W3IReadCount(file, &count, version >= 3 ? 16 : 12, 65536)) return false;
++    if (count) {
++        objects = MemAlloc((long)(count * sizeof(unitData_t)));
++        if (!objects) return false;
++        memset(objects, 0, count * sizeof(unitData_t));
++    }
++    FOR_LOOP(i, count) {
++        unitData_t *obj=&objects[i];
++        uint32_t mod_count=0;
++        if (!SFileReadFile(file, &obj->originalUnitID, 4, NULL, NULL) ||
++            !SFileReadFile(file, &obj->newUnitID, 4, NULL, NULL)) goto fail;
++        if (version >= 3) {
++            uint32_t metadata_count=0, ignored=0;
++            if (!W3IReadCount(file, &metadata_count, 4, 65536)) goto fail;
++            FOR_LOOP(j, metadata_count) if (!SFileReadFile(file, &ignored, 4, NULL, NULL)) goto fail;
++        }
++        if (!W3IReadCount(file, &mod_count, extended ? 21 : 13, 65535)) goto fail;
++        if (mod_count) {
++            obj->modifications=MemAlloc((long)(mod_count * sizeof(unitModification_t)));
++            if (!obj->modifications) goto fail;
++            memset(obj->modifications, 0, mod_count * sizeof(unitModification_t));
+         }
++        obj->numbeOfModifications=(uint16_t)mod_count;
++        FOR_LOOP(j, mod_count) if (!CM_ReadObjectModificationSafe(file, &obj->modifications[j], extended)) goto fail;
+     }
+-    return objects;
++    *count_out=count; *out=objects; return true;
++fail:
++    CM_FreeObjectOverrides(objects, count);
++    return false;
+ }
+ 
+-static void CM_ReadObjectData(handle_t archive, cstring_t filename,
++static void CM_ReadObjectData(handle_t archive, cstring_t filename, bool extended,
+                               uint32_t *num_original, unitData_t **original,
+                               uint32_t *num_custom, unitData_t **custom) {
+-    uint32_t version;
++    uint32_t version=0;
+     handle_t file;
+-
+-    if (!SFileOpenFileEx(archive, filename, SFILE_OPEN_FROM_MPQ, &file)) {
+-        *num_original = *num_custom = 0;
+-        *original = *custom = NULL;
+-        return;
++    *num_original=*num_custom=0; *original=*custom=NULL;
++    if (!SFileOpenFileEx(archive, filename, SFILE_OPEN_FROM_MPQ, &file)) return;
++    if (!SFileReadFile(file, &version, 4, NULL, NULL) || version < 1 || version > 3 ||
++        !CM_ReadObjectOverrideTable(file, version, extended, num_original, original) ||
++        !CM_ReadObjectOverrideTable(file, version, extended, num_custom, custom)) {
++        fprintf(stderr, "Invalid or unsupported map object data: %s (version %u)\n", filename, (unsigned)version);
++        CM_FreeObjectOverrides(*original, *num_original);
++        CM_FreeObjectOverrides(*custom, *num_custom);
++        *num_original=*num_custom=0; *original=*custom=NULL;
+     }
+-    SFileReadFile(file, &version, 4, NULL, NULL);
+-    *original = CM_ReadObjectOverrides(file, num_original);
+-    *custom = CM_ReadObjectOverrides(file, num_custom);
+     SFileCloseFile(file);
+ }
+ 
+-/* Ability/doodad/upgrade object files insert level + data-pointer ints before the value. */
+-void CM_ReadAbilityModification(handle_t file, unitModification_t *mod) {
+-    SFileReadFile(file, &mod->modID, 4, NULL, NULL);
+-    SFileReadFile(file, &mod->type, 4, NULL, NULL);
+-    SFileReadFile(file, &mod->level, 4, NULL, NULL);
+-    SFileReadFile(file, &mod->dataPointer, 4, NULL, NULL);
+-    uint32_t strlength = 0;
+-    switch (mod->type) {
+-        case mod_int:
+-        case mod_real:
+-        case mod_unreal:
+-            mod->data = MemAlloc(4);
+-            SFileReadFile(file, mod->data, 4, NULL, NULL);
+-            break;
+-        case mod_bool:
+-        case mod_char:
+-            mod->data = MemAlloc(1);
+-            SFileReadFile(file, mod->data, 1, NULL, NULL);
+-            break;
+-        case mod_string:
+-        case mod_unitList:
+-        case mod_itemList:
+-        case mod_regenType:
+-        case mod_attackType:
+-        case mod_weaponType:
+-        case mod_targetType:
+-        case mod_moveType:
+-        case mod_defenseType:
+-        case mod_pathingTexture:
+-        case mod_upgradeList:
+-        case mod_stringList:
+-        case mod_abilityList:
+-        case mod_heroAbilityList:
+-        case mod_missileArt:
+-        case mod_attributeType:
+-        case mod_attackBits:
+-            strlength = SFileReadStringLength(file);
+-            mod->data = MemAlloc(strlength);
+-            SFileReadFile(file, mod->data, strlength, NULL, NULL);
+-            break;
+-        default:
+-            fprintf(stderr, "CM_ReadAbilityModification: unknown type %u for '%.4s'\n",
+-                    (unsigned)mod->type, (cstring_t)&mod->modID);
+-            mod->data = NULL;
+-            break;
+-    }
+-}
+-
+-static unitData_t *CM_ReadAbilityOverrides(handle_t file, uint32_t *numUnits) {
+-    uint32_t unknown;
+-    SFileReadFile(file, numUnits, 4, NULL, NULL);
+-    unitData_t *units = MemAlloc(*numUnits * sizeof(unitData_t));
+-    for (unitData_t *unit = units; unit - units < *numUnits; unit++) {
+-        uint32_t mod_count = 0;
+-        SFileReadFile(file, &unit->originalUnitID, 4, NULL, NULL);
+-        SFileReadFile(file, &unit->newUnitID, 4, NULL, NULL);
+-        SFileReadFile(file, &mod_count, 4, NULL, NULL);
+-        unit->numbeOfModifications = (uint16_t)mod_count;
+-        unit->modifications = MemAlloc(unit->numbeOfModifications * sizeof(unitModification_t));
+-        FOR_LOOP(j, unit->numbeOfModifications) {
+-            CM_ReadAbilityModification(file, &unit->modifications[j]);
+-            SFileReadFile(file, &unknown, 4, NULL, NULL);
+-        }
+-    }
+-    return units;
+-}
+-
+ void CM_ReadUnits(handle_t archive) {
+-    CM_ReadObjectData(archive, "war3map.w3u",
++    CM_ReadObjectData(archive, "war3map.w3u", false,
+                       &world.info.num_originalUnits, &world.info.originalUnits,
+                       &world.info.num_userCreatedUnits, &world.info.userCreatedUnits);
+ }
+-
+ void CM_ReadItems(handle_t archive) {
+-    CM_ReadObjectData(archive, "war3map.w3t",
++    CM_ReadObjectData(archive, "war3map.w3t", false,
+                       &world.info.num_originalItems, &world.info.originalItems,
+                       &world.info.num_userCreatedItems, &world.info.userCreatedItems);
+ }
+-
+ void CM_ReadAbilities(handle_t archive) {
+-    uint32_t version;
+-    handle_t file;
+-    if (!SFileOpenFileEx(archive, "war3map.w3a", SFILE_OPEN_FROM_MPQ, &file)) {
+-        world.info.num_originalAbilities = 0;
+-        world.info.num_userCreatedAbilities = 0;
+-        world.info.originalAbilities = NULL;
+-        world.info.userCreatedAbilities = NULL;
+-        return;
+-    }
+-    SFileReadFile(file, &version, 4, NULL, NULL);
+-    world.info.originalAbilities = CM_ReadAbilityOverrides(file, &world.info.num_originalAbilities);
+-    world.info.userCreatedAbilities = CM_ReadAbilityOverrides(file, &world.info.num_userCreatedAbilities);
+-    SFileCloseFile(file);
++    CM_ReadObjectData(archive, "war3map.w3a", true,
++                      &world.info.num_originalAbilities, &world.info.originalAbilities,
++                      &world.info.num_userCreatedAbilities, &world.info.userCreatedAbilities);
+ }
+-
+ void CM_ReadDestructables(handle_t archive) {
+-    CM_ReadObjectData(archive, "war3map.w3b",
++    CM_ReadObjectData(archive, "war3map.w3b", false,
+                       &world.info.num_originalDestructables, &world.info.originalDestructables,
+                       &world.info.num_userCreatedDestructables, &world.info.userCreatedDestructables);
+ }
+-
+-/* W3D doodad object modifications use the ability-style layout, including
+- * level and data-pointer words before the value. */
+ void CM_ReadDoodadOverrides(handle_t archive) {
+-    handle_t file;
+-    uint32_t version;
+-
+-    world.info.num_originalDoodads = world.info.num_userCreatedDoodads = 0;
+-    world.info.originalDoodads = world.info.userCreatedDoodads = NULL;
+-    if (!SFileOpenFileEx(archive, "war3map.w3d", SFILE_OPEN_FROM_MPQ, &file)) return;
+-    SFileReadFile(file, &version, sizeof(version), NULL, NULL);
+-    world.info.originalDoodads = CM_ReadAbilityOverrides(file, &world.info.num_originalDoodads);
+-    world.info.userCreatedDoodads = CM_ReadAbilityOverrides(file, &world.info.num_userCreatedDoodads);
+-    SFileCloseFile(file);
++    CM_ReadObjectData(archive, "war3map.w3d", true,
++                      &world.info.num_originalDoodads, &world.info.originalDoodads,
++                      &world.info.num_userCreatedDoodads, &world.info.userCreatedDoodads);
+ }
+ 
+ string_t FS_ReadArchiveFileIntoString(handle_t archive, cstring_t filename) {
+diff --git a/games/warcraft-3/common/world_w3.c b/games/warcraft-3/common/world_w3.c
+index b303a16..2513f32 100644
+--- a/games/warcraft-3/common/world_w3.c
++++ b/games/warcraft-3/common/world_w3.c
+@@ -173,9 +173,9 @@ static handle_t cm_w3_map_data;
+ static cmW3Read_t const cm_w3_readers[] = {
+     CM_ReadPathMap,
+     CM_ReadHeightmap,
++    CM_ReadInfo, /* gameVersion determines whether v8 placements include skin IDs */
+     CM_ReadDoodads,
+     CM_ReadUnitDoodads,
+-    CM_ReadInfo,
+     CM_ReadWeather,
+     CM_ReadUnits,
+     CM_ReadItems,
+@@ -578,8 +578,16 @@ bool CM_LoadMapFormat(cstring_t mapFilename, cmLoadYield_t yield) {
+     /* Keep the open map as the highest-priority FS source so sheet/INI loaders
+      * (G_ReadGameDataFile) see map-imported Units\*.txt and war3mapMisc.txt. */
+     FS_SetPriorityArchive(cm_w3_map_archive);
++    cm_placement_failed = false;
++    cm_map_info_failed = false;
+     FOR_LOOP(i, sizeof(cm_w3_readers) / sizeof(*cm_w3_readers)) {
+         cm_w3_readers[i](cm_w3_map_archive);
++        if (cm_map_info_failed || cm_placement_failed) {
++            fprintf(stderr, "CM_LoadMap: unsupported or malformed %s\n",
++                    cm_map_info_failed ? "map info" : "placement file");
++            CM_W3ClearMapData();
++            return false;
++        }
+         yield();
+     }
+     return true;
+diff --git a/games/warcraft-3/game/api/api_camera.h b/games/warcraft-3/game/api/api_camera.h
+index d0fdf24..326d0c9 100644
+--- a/games/warcraft-3/game/api/api_camera.h
++++ b/games/warcraft-3/game/api/api_camera.h
+@@ -548,6 +548,13 @@ uint32_t CreateCameraSetup(jass_t *j) {
+     }
+     return 1;
+ }
++/* Reforged camera projection modes are not represented in this renderer.
++ * Accept and type-check the authored mode while preserving the default camera. */
++uint32_t BlzCameraSetupSetCameraType(jass_t *j) {
++    (void)jass_checkhandle(j, 1, "camerasetup");
++    (void)jass_checkinteger(j, 2);
++    return 0;
++}
+ uint32_t CameraSetupSetField(jass_t *j) {
+     camerasetup_t *whichSetup = jass_checkhandle(j, 1, "camerasetup");
+     CAMERAFIELD *whichField = jass_checkhandle(j, 2, "camerafield");
+diff --git a/games/warcraft-3/game/api/api_destructable.h b/games/warcraft-3/game/api/api_destructable.h
+index f634af3..e247023 100644
+--- a/games/warcraft-3/game/api/api_destructable.h
++++ b/games/warcraft-3/game/api/api_destructable.h
+@@ -16,6 +16,37 @@ uint32_t CreateDestructable(jass_t *j);
+ uint32_t CreateDestructableZ(jass_t *j);
+ uint32_t CreateDeadDestructable(jass_t *j);
+ uint32_t CreateDeadDestructableZ(jass_t *j);
++/* These Reforged forms insert roll/pitch before scale. Create a real gameplay
++ * destructable using authored id, position, facing, scale and variation.
++ * Pitch, roll, alternate skin and player-color tint are not represented by
++ * the existing renderer and are deliberately ignored after type checking. */
++static uint32_t JassCreateDestructablePitchRoll(jass_t *j, bool with_color) {
++    int32_t objectid = jass_checkinteger(j, 1);
++    float x = jass_checknumber(j, 2);
++    float y = jass_checknumber(j, 3);
++    float face = jass_checknumber(j, 4);
++    (void)jass_checknumber(j, 5); /* roll */
++    (void)jass_checknumber(j, 6); /* pitch */
++    float scale = jass_checknumber(j, 7);
++    int32_t variation = jass_checkinteger(j, 8);
++    (void)jass_checkinteger(j, 9); /* skin */
++    if (with_color) (void)jass_checkhandle(j, 10, "playercolor");
++    edict_t *d = G_CreateDestructable((uint32_t)objectid, x, y,
++                                     CM_GetHeightAtPoint(x, y), DEG2RAD(face), scale, (uint32_t)variation);
++    return jass_pushlighthandle(j, d, "destructable");
++}
++uint32_t BlzCreateDestructableWithSkinPitchRoll(jass_t *j) {
++    return JassCreateDestructablePitchRoll(j, false);
++}
++uint32_t BlzCreateDestructableWithSkinPitchRollColor(jass_t *j) {
++    return JassCreateDestructablePitchRoll(j, true);
++}
++/* Per-destructable RGBA tint is not represented by this renderer. */
++uint32_t SetDestructableVertexColor(jass_t *j) {
++    (void)jass_checkhandle(j, 1, "destructable");
++    for (int i = 2; i <= 5; ++i) (void)jass_checkinteger(j, i);
++    return 0;
++}
+ uint32_t BlzCreateDestructableWithSkin(jass_t *j) {
+     return CreateDestructable(j);
+ }
+diff --git a/games/warcraft-3/game/api/api_item.h b/games/warcraft-3/game/api/api_item.h
+index e38f92b..96361e1 100644
+--- a/games/warcraft-3/game/api/api_item.h
++++ b/games/warcraft-3/game/api/api_item.h
+@@ -40,6 +40,12 @@ uint32_t BlzCreateItemWithSkin(jass_t *j) {
+     edict_t *item = SP_SpawnAtLocation(itemid, 0, &MAKE(vec2_t, x, y));
+     return jass_pushlighthandle(j, item, "item");
+ }
++/* Per-item Reforged tint is not represented; keep the existing item color. */
++uint32_t BlzSetItemColor(jass_t *j) {
++    (void)jass_checkhandle(j, 1, "item");
++    (void)jass_checkhandle(j, 2, "playercolor");
++    return 0;
++}
+ uint32_t RemoveItem(jass_t *j) {
+     edict_t *whichItem = jass_checkhandle(j, 1, "item");
+     if (whichItem) G_RemoveItem(whichItem);
+diff --git a/games/warcraft-3/game/api/api_misc.h b/games/warcraft-3/game/api/api_misc.h
+index 492b037..b13b4e7 100644
+--- a/games/warcraft-3/game/api/api_misc.h
++++ b/games/warcraft-3/game/api/api_misc.h
+@@ -87,6 +87,10 @@ CONVERT_FUNC(BlendMode, blendmode);
+ CONVERT_FUNC(RarityControl, raritycontrol);
+ CONVERT_FUNC(TexMapFlags, texmapflags);
+ CONVERT_FUNC(FogState, fogstate);
++CONVERT_FUNC(FogStyle, fogstyle);
++CONVERT_FUNC(EquipmentType, equipmentType);
++CONVERT_FUNC(ItemTag, itemTag);
++CONVERT_FUNC(LoadoutSlot, loadoutslot);
+ CONVERT_FUNC(EffectType, effecttype);
+ CONVERT_FUNC(AnimType, animtype);
+ CONVERT_FUNC(AbilityBooleanField, abilitybooleanfield);
+@@ -1517,6 +1521,20 @@ uint32_t SetWaterBaseColor(jass_t *j) {
+     //int32_t alpha = jass_checkinteger(j, 4);
+     return 0;
+ }
++/* HD material/shader overrides are not supported by the classic water
++ * renderer. Validate all inputs and retain the existing Water.slk appearance;
++ * this intentionally does not emulate Reforged reflectivity or waves. */
++static void JassCheckHDWaterParams(jass_t *j) {
++    for (int i = 1; i <= 3; ++i) (void)jass_checkinteger(j, i);
++    (void)jass_checkboolean(j, 4);
++    for (int i = 5; i <= 11; ++i) (void)jass_checkinteger(j, i);
++}
++uint32_t SetHDWaterParams(jass_t *j) { JassCheckHDWaterParams(j); return 0; }
++uint32_t SetHDWaterParamsEx(jass_t *j) {
++    JassCheckHDWaterParams(j);
++    (void)jass_checkinteger(j, 12);
++    return 0;
++}
+ uint32_t SetWaterDeforms(jass_t *j) {
+     //bool val = jass_checkboolean(j, 1);
+     return 0;
+diff --git a/games/warcraft-3/game/api/api_module.c b/games/warcraft-3/game/api/api_module.c
+index 0d331de..c42498f 100644
+--- a/games/warcraft-3/game/api/api_module.c
++++ b/games/warcraft-3/game/api/api_module.c
+@@ -168,6 +168,10 @@ jassModule_t jass_funcs[] = {
+     { "ConvertRarityControl", ConvertRarityControl },
+     { "ConvertTexMapFlags", ConvertTexMapFlags },
+     { "ConvertFogState", ConvertFogState },
++    { "ConvertFogStyle", ConvertFogStyle },
++    { "ConvertEquipmentType", ConvertEquipmentType },
++    { "ConvertItemTag", ConvertItemTag },
++    { "ConvertLoadoutSlot", ConvertLoadoutSlot },
+     { "ConvertEffectType", ConvertEffectType },
+     { "ConvertAnimType", ConvertAnimType },
+     { "ConvertAbilityBooleanField", ConvertAbilityBooleanField },
+@@ -291,6 +295,7 @@ jassModule_t jass_funcs[] = {
+     { "SetPlayerAlliance", SetPlayerAlliance },
+     { "SetPlayerTaxRate", SetPlayerTaxRate },
+     { "SetPlayerRacePreference", SetPlayerRacePreference },
++    { "SetPlayerRaceSkin", SetPlayerRaceSkin },
+     { "SetPlayerRaceSelectable", SetPlayerRaceSelectable },
+     { "SetPlayerController", SetPlayerController },
+     { "SetPlayerName", SetPlayerName },
+@@ -533,6 +538,7 @@ jassModule_t jass_funcs[] = {
+     { "ShowDestructable", ShowDestructable },
+     { "CreateItem", CreateItem },
+     { "BlzCreateItemWithSkin", BlzCreateItemWithSkin },
++    { "BlzSetItemColor", BlzSetItemColor },
+     { "IsItemIdPawnable", IsItemIdPawnable },
+     { "IsItemIdSellable", IsItemIdSellable },
+     { "IsItemIdPowerup", IsItemIdPowerup },
+@@ -567,6 +573,9 @@ jassModule_t jass_funcs[] = {
+     { "CreateUnitByName", CreateUnitByName },
+     { "BlzCreateUnitWithSkin", BlzCreateUnitWithSkin },
+     { "BlzCreateDestructableWithSkin", BlzCreateDestructableWithSkin },
++    { "BlzCreateDestructableWithSkinPitchRoll", BlzCreateDestructableWithSkinPitchRoll },
++    { "BlzCreateDestructableWithSkinPitchRollColor", BlzCreateDestructableWithSkinPitchRollColor },
++    { "SetDestructableVertexColor", SetDestructableVertexColor },
+     { "BlzCreateDestructableZWithSkin", BlzCreateDestructableZWithSkin },
+     { "BlzCreateDeadDestructableWithSkin", BlzCreateDeadDestructableWithSkin },
+     { "BlzCreateDeadDestructableZWithSkin", BlzCreateDeadDestructableZWithSkin },
+@@ -940,6 +949,8 @@ jassModule_t jass_funcs[] = {
+     { "SetUnitFog", SetUnitFog },
+     { "SetTerrainFogEx", SetTerrainFogEx },
+     { "SetWaterBaseColor", SetWaterBaseColor },
++    { "SetHDWaterParams", SetHDWaterParams },
++    { "SetHDWaterParamsEx", SetHDWaterParamsEx },
+     { "SetWaterDeforms", SetWaterDeforms },
+     { "DisplayTextToPlayer", DisplayTextToPlayer },
+     { "DisplayTimedTextToPlayer", DisplayTimedTextToPlayer },
+@@ -1080,6 +1091,7 @@ jassModule_t jass_funcs[] = {
+     { "SetCameraOrientController", SetCameraOrientController },
+     { "CreateCameraSetup", CreateCameraSetup },
+     { "CameraSetupSetField", CameraSetupSetField },
++    { "BlzCameraSetupSetCameraType", BlzCameraSetupSetCameraType },
+     { "CameraSetupGetField", CameraSetupGetField },
+     { "CameraSetupSetDestPosition", CameraSetupSetDestPosition },
+     { "CameraSetupGetDestPositionLoc", CameraSetupGetDestPositionLoc },
+diff --git a/games/warcraft-3/game/api/api_player.h b/games/warcraft-3/game/api/api_player.h
+index 0fc2070..cb893c9 100644
+--- a/games/warcraft-3/game/api/api_player.h
++++ b/games/warcraft-3/game/api/api_player.h
+@@ -72,6 +72,14 @@ uint32_t SetPlayerRacePreference(jass_t *j) {
+     if (player && pref) PLAYER_CLIENT(player)->jass.race_pref |= *pref;
+     return 0;
+ }
++/* Reforged 3.0 selects a player's HUD race independently from playable race.
++ * The current client does not support that HUD override. Accept typed input
++ * so config() can finish, but do not alter the gameplay race preference. */
++uint32_t SetPlayerRaceSkin(jass_t *j) {
++    (void)jass_checkhandle(j, 1, "player");
++    (void)jass_checkhandle(j, 2, "racepreference");
++    return 0;
++}
+ uint32_t SetPlayerRaceSelectable(jass_t *j) {
+     player_t *player = jass_checkhandle(j, 1, "player");
+     if (player) PLAYER_CLIENT(player)->jass.race_selectable = jass_checkboolean(j, 2);
+diff --git a/games/warcraft-3/game/g_spawn.c b/games/warcraft-3/game/g_spawn.c
+index 7ddd6d3..1af7270 100644
+--- a/games/warcraft-3/game/g_spawn.c
++++ b/games/warcraft-3/game/g_spawn.c
+@@ -291,6 +291,19 @@ static void G_DumpPrologue02BurrowHandoffSource(cstring_t script) {
+ }
+ 
+ static uint32_t G_NormalizeMapObjectPlayer(uint32_t player) {
++    /* Retail 24-player map data numbers the four neutral slots 24..27,
++     * while this engine's 16-slot simulation numbers them 12..15. */
++    switch (player) {
++        case 24: return PLAYER_NEUTRAL_AGGRESSIVE;
++        case 25: return PLAYER_NEUTRAL_VICTIM;
++        case 26: return PLAYER_NEUTRAL_EXTRA;
++        case 27: return PLAYER_NEUTRAL_PASSIVE;
++        /* These two encoded values were verified against 13 placement/JASS
++         * pairs. Do not strip other unknown upper bits. */
++        case 0x10001u: return 1;
++        case 0x10003u: return 3;
++        default: break;
++    }
+     if (player < MAX_PLAYERS) {
+         return player;
+     }
+diff --git a/games/warcraft-3/game/tests/t_jass_map.c b/games/warcraft-3/game/tests/t_jass_map.c
+index 4c10baf..ac0bfa3 100644
+--- a/games/warcraft-3/game/tests/t_jass_map.c
++++ b/games/warcraft-3/game/tests/t_jass_map.c
+@@ -860,6 +860,41 @@ TEST(wc3_jass_map, player_technology_roundtrip_uses_declared_types) {
+     ));
+ }
+ 
++/* Reforged 3.0 enum initialization and map config() must not abort.
++ * RaceSkin currently accepts the HUD-only selector as an explicit no-op. */
++TEST(wc3_jass_map, reforged_fog_style_and_hud_skin_config) {
++    T_ASSERT(run_test_jass(
++        "function main takes nothing returns nothing\n"
++        "  call BJassAssert(ConvertFogStyle(0) == ConvertFogStyle(0), \"fog equality\")\n"
++        "  call BJassAssert(ConvertFogStyle(1) != ConvertFogStyle(2), \"fog inequality\")\n"
++        "  call BJassAssert(ConvertEquipmentType(2) == ConvertEquipmentType(2), \"equipment enum equality\")\n"
++        "  call BJassAssert(ConvertItemTag(2) != ConvertItemTag(3), \"item tag inequality\")\n"
++        "  call BJassAssert(ConvertLoadoutSlot(4) == ConvertLoadoutSlot(4), \"loadout enum equality\")\n"
++        "  call SetPlayerRacePreference(Player(0), RACE_PREF_HUMAN)\n"
++        "  call SetPlayerRaceSkin(Player(0), RACE_PREF_ORC)\n"
++        "  call SetHDWaterParams(1, 2, 3, false, 4, 5, 6, 7, 8, 9, 10)\n"
++        "  call SetHDWaterParamsEx(1, 2, 3, true, 4, 5, 6, 7, 8, 9, 10, 11)\n"
++        "  call BJassAssert(IsPlayerRacePrefSet(Player(0), RACE_PREF_HUMAN), \"race preserved\")\n"
++        "  call BJassAssert(not IsPlayerRacePrefSet(Player(0), RACE_PREF_ORC), \"hud does not change gameplay race\")\n"
++        "endfunction\n"
++    ));
++}
++
++/* The Reforged destructable native must create an object with shifted
++ * arguments; visual-only HUD/camera/color fields are currently ignored. */
++TEST(wc3_jass_map, reforged_startup_camera_and_destructable) {
++    T_ASSERT(run_test_jass(
++        "function main takes nothing returns nothing\n"
++        "  local camerasetup c = CreateCameraSetup()\n"
++        "  local destructable d = BlzCreateDestructableWithSkinPitchRollColor('B004', 64.0, 96.0, 90.0, 11.0, 22.0, 1.25, 2, 'B004', ConvertPlayerColor(1))\n"
++        "  call BlzCameraSetupSetCameraType(c, 2)\n"
++        "  call BJassAssert(d != null, \"destructable was created\")\n"
++        "  call SetDestructableVertexColor(d, 1, 2, 3, 4)\n"
++        "  call BlzSetItemColor(null, ConvertPlayerColor(1))\n"
++        "endfunction\n"
++    ));
++}
++
+ TEST(wc3_jass_map, player_configuration_roundtrip) {
+     T_ASSERT(run_test_jass(
+         "function main takes nothing returns nothing\n"
+diff --git a/games/warcraft-3/jass/jdo.c b/games/warcraft-3/jass/jdo.c
+index 0be4dfb..1cab8f7 100644
+--- a/games/warcraft-3/jass/jdo.c
++++ b/games/warcraft-3/jass/jdo.c
+@@ -231,7 +231,7 @@ static bool jass_valuehandle(cstring_t type) {
+         "dialogevent", "unitevent", "limitop", "unittype", "gamespeed", "placement", "startlocprio",
+         "gamedifficulty", "aidifficulty", "gametype", "mapflag", "mapvisibility", "mapsetting", "mapdensity", "mapcontrol",
+         "playercolor", "playerslotstate", "volumegroup", "camerafield", "blendmode", "raritycontrol",
+-        "texmapflags", "fogstate", "effecttype", "itemtype"
++        "texmapflags", "fogstate", "fogstyle", "equipmentType", "itemTag", "loadoutslot", "effecttype", "itemtype"
+     };
+     FOR_LOOP(i, sizeof(value_handles) / sizeof(value_handles[0])) if (!strcmp(type, value_handles[i])) return true;
+     return false;
+diff --git a/games/warcraft-3/menu/menu_map_data.c b/games/warcraft-3/menu/menu_map_data.c
+index 6db6c79..be5ac6c 100644
+--- a/games/warcraft-3/menu/menu_map_data.c
++++ b/games/warcraft-3/menu/menu_map_data.c
+@@ -31,6 +31,28 @@ static void UI_SFileReadString(handle_t file, string_t *lppString) {
+     SFileReadFile(file, *lppString, stringLength, NULL, NULL);
+ }
+ 
++static uint32_t UI_SFileBytesRemaining(handle_t file) {
++    uint32_t pos = SFileSetFilePointer(file, 0, 0, FILE_CURRENT);
++    uint32_t size = SFileGetFileSize(file, NULL);
++    return pos < size ? size - pos : 0;
++}
++
++/* W3I v39 extensions must be skipped exactly and bounded. */
++static bool UI_W3ISkip(handle_t file, uint32_t size) {
++    uint8_t bytes[40];
++    if (size > sizeof(bytes) || UI_SFileBytesRemaining(file) < size) return false;
++    return SFileReadFile(file, bytes, size, NULL, NULL);
++}
++
++static bool UI_W3IReadCount(handle_t file, uint32_t *count, uint32_t min_bytes, uint32_t limit) {
++    uint32_t value = 0;
++    *count = 0;
++    if (UI_SFileBytesRemaining(file) < 4 || !SFileReadFile(file, &value, 4, NULL, NULL)) return false;
++    if (value > limit || (min_bytes && value > UI_SFileBytesRemaining(file) / min_bytes)) return false;
++    *count = value;
++    return true;
++}
++
+ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+     handle_t file;
+ 
+@@ -56,6 +78,7 @@ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+     SFileReadFile(file, &info->flags, sizeof(uint32_t), NULL, NULL);
+     SFileReadFile(file, &info->mainGroundType, sizeof(char), NULL, NULL);
+     SFileReadFile(file, &info->campaignBackgroundNumber, sizeof(uint32_t), NULL, NULL);
++    if (info->fileFormat >= 39 && !UI_W3ISkip(file, 4)) { SFileCloseFile(file); return false; } /* loading-screen crest */
+     if (info->fileFormat >= 25)
+         UI_SFileReadString(file, &info->loadingScreenModel);
+     UI_SFileReadString(file, &info->loadingScreenText);
+@@ -76,6 +99,7 @@ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+         SFileReadFile(file, &info->fogEndZ, sizeof(float), NULL, NULL);
+         SFileReadFile(file, &info->fogDensity, sizeof(float), NULL, NULL);
+         SFileReadFile(file, &info->fogColor, sizeof(color32_t), NULL, NULL);
++        if (info->fileFormat >= 39 && !UI_W3ISkip(file, 24)) { SFileCloseFile(file); return false; } /* extended fog */
+         SFileReadFile(file, &info->weatherID, sizeof(uint32_t), NULL, NULL);
+         UI_SFileReadString(file, &info->soundEnvironment);
+         SFileReadFile(file, &info->lightEnvironmentTileset, sizeof(uint8_t), NULL, NULL);
+@@ -93,9 +117,10 @@ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+     }
+     if (info->fileFormat >= 33)
+         SFileReadFile(file, &info->minimumZoomOverride, sizeof(uint32_t), NULL, NULL);
++    if (info->fileFormat >= 39 && !UI_W3ISkip(file, 40)) { SFileCloseFile(file); return false; } /* water controls */
+ 
+     uint32_t num_players = 0;
+-    SFileReadFile(file, &num_players, sizeof(uint32_t), NULL, NULL);
++    if (!UI_W3IReadCount(file, &num_players, 33, 32)) { fprintf(stderr, "W3I invalid player count\n"); SFileCloseFile(file); return false; }
+     FOR_LOOP(i, num_players) {
+         uint32_t playerNumber = 0;
+         mapPlayer_t scratch = { 0 };
+@@ -106,6 +131,7 @@ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+         player->used = true;
+         SFileReadFile(file, &player->playerType, sizeof(playerType_t), NULL, NULL);
+         SFileReadFile(file, &player->playerRace, sizeof(playerRace_t), NULL, NULL);
++        if (info->fileFormat >= 39 && info->gameVersionMajor >= 3 && !UI_W3ISkip(file, 4)) { SFileCloseFile(file); return false; } /* HUD skin */
+         SFileReadFile(file, &player->flags, sizeof(uint32_t), NULL, NULL);
+         UI_SFileReadString(file, &player->playerName);
+         SFileReadFile(file, &player->startingPosition, sizeof(vec2_t), NULL, NULL);
+@@ -119,7 +145,7 @@ static bool UI_ReadInfoInto(handle_t archive, mapInfo_t *info) {
+             mi.MemFree(scratch.playerName);
+     }
+ 
+-    SFileReadFile(file, &info->num_teams, sizeof(uint32_t), NULL, NULL);
++    if (!UI_W3IReadCount(file, &info->num_teams, 9, 32)) { fprintf(stderr, "W3I invalid team count\n"); SFileCloseFile(file); return false; }
+     info->teams = mi.MemAlloc(sizeof(mapTeam_t) * info->num_teams);
+     FOR_LOOP(i, info->num_teams) {
+         mapTeam_t *force = &info->teams[i];
+@@ -278,6 +304,7 @@ bool UI_ReadMapInfo(cstring_t mapFilename, mapInfo_t *info) {
+     if (!UI_ReadInfoInto(mapArchive, info)) {
+         SFileCloseArchive(mapArchive);
+         mi.FS_FreeFile(mapData);
++        UI_FreeMapInfo(info);
+         return false;
+     }
+     UI_ReadStringsInto(mapArchive, info);
+diff --git a/games/warcraft-3/tests/resources-src/Scripts/common.j b/games/warcraft-3/tests/resources-src/Scripts/common.j
+index 92a290a..6b7ec04 100644
+--- a/games/warcraft-3/tests/resources-src/Scripts/common.j
++++ b/games/warcraft-3/tests/resources-src/Scripts/common.j
+@@ -46,6 +46,10 @@ type gamestate        extends handle
+ type fgamestate       extends gamestate
+ type limitop          extends handle
+ type fogstate         extends handle
++type fogstyle         extends handle
++type equipmentType    extends handle
++type itemTag          extends handle
++type loadoutslot      extends handle
+ type unittype        extends handle
+ type attacktype      extends handle
+ type damagetype      extends handle
+@@ -127,6 +131,10 @@ native ConvertCameraField    takes integer i returns camerafield
+ native ConvertFGameState     takes integer i returns fgamestate
+ native ConvertLimitOp        takes integer i returns limitop
+ native ConvertFogState       takes integer i returns fogstate
++native ConvertFogStyle       takes integer i returns fogstyle
++native ConvertEquipmentType  takes integer i returns equipmentType
++native ConvertItemTag        takes integer i returns itemTag
++native ConvertLoadoutSlot    takes integer i returns loadoutslot
+ native ConvertUnitType       takes integer i returns unittype
+ native ConvertEffectType     takes integer i returns effecttype
+ 
+@@ -167,6 +175,9 @@ native SetPlayerAlliance     takes player sourcePlayer, player otherPlayer, alli
+ native SetPlayerName         takes player whichPlayer, string name returns nothing
+ native GetPlayerName         takes player whichPlayer returns string
+ native SetPlayerRacePreference takes player whichPlayer, racepreference whichRacePreference returns nothing
++native SetPlayerRaceSkin       takes player whichPlayer, racepreference whichRacePreference returns nothing
++native SetHDWaterParams takes integer red, integer green, integer blue, boolean useColor, integer vertexDisplacement, integer minOpacity, integer maxOpacity, integer reflectivity, integer emissivity, integer edgeSoftness, integer waveStrength returns nothing
++native SetHDWaterParamsEx takes integer red, integer green, integer blue, boolean useColor, integer vertexDisplacement, integer minOpacity, integer maxOpacity, integer reflectivity, integer emissivity, integer edgeSoftness, integer waveStrength, integer envMapStrength returns nothing
+ native IsPlayerRacePrefSet   takes player whichPlayer, racepreference pref returns boolean
+ native SetPlayerRaceSelectable takes player whichPlayer, boolean value returns nothing
+ native GetPlayerSelectable   takes player whichPlayer returns boolean
+@@ -236,6 +247,12 @@ native CreateSound takes string fileName, boolean looping, boolean is3D, boolean
+ native SetSoundDuration takes sound soundHandle, integer duration returns nothing
+ native GetSoundDuration takes sound soundHandle returns integer
+ native CreateCameraSetup takes nothing returns camerasetup
++native BlzCameraSetupSetCameraType takes camerasetup whichSetup, integer cameraType returns nothing
++native BlzCreateDestructableWithSkinPitchRoll takes integer objectid, real x, real y, real face, real roll, real pitch, real scale, integer variation, integer skinId returns destructable
++native BlzCreateDestructableWithSkinPitchRollColor takes integer objectid, real x, real y, real face, real roll, real pitch, real scale, integer variation, integer skinId, playercolor color returns destructable
++native SetDestructableVertexColor takes destructable whichDestructable, integer red, integer green, integer blue, integer alpha returns nothing
++native BlzSetItemColor takes item whichItem, playercolor whichColor returns nothing
++
+ native CameraSetupSetField takes camerasetup whichSetup, camerafield whichField, real value, real duration returns nothing
+ native CameraSetupGetField takes camerasetup whichSetup, camerafield whichField returns real
+ native CameraSetupSetDestPosition takes camerasetup whichSetup, real x, real y, real duration returns nothing

@@ -1,5 +1,3 @@
-This directory is populated on demand by the browser client from the
-gamedata/ HTTP mirror next to the page (see README-RELEASE.md).
 /* Fixed 8x13 bitmap font from X11 misc-fixed 8x13.bdf.
  * Source copyright in BDF: "Public domain font.  Share and enjoy."
  * Converted to LSB-left row bytes for OpenWarcraft3 sysfont upload.
