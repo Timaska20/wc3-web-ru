@@ -25,6 +25,14 @@
   #resources button:disabled { cursor: not-allowed; }
   #resource-status { min-height: 2em; white-space: pre-wrap; }
   #resource-progress { width: 100%; }
+  #browser-controls { position: fixed; z-index: 60; top: 8px; right: 8px; display: flex;
+                      gap: 6px; align-items: center; font: 13px system-ui, sans-serif; }
+  #browser-controls[hidden] { display: none; }
+  #browser-controls button { padding: .45rem .65rem; border: 1px solid #94a3b8;
+                             border-radius: 5px; color: white; background: #1e293be8; cursor: pointer; }
+  #browser-controls button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  #browser-controls-status { color: white; background: #1e293be8; border-radius: 4px; }
+  #browser-controls-status:empty { display: none; }
 </style>
 <section id="resources" aria-labelledby="resource-title">
   <div id="resource-card">
@@ -42,8 +50,14 @@
 <canvas id="canvas" width="1280" height="720" oncontextmenu="event.preventDefault()" tabindex="0"></canvas>
 <div id="status">loading…</div>
 <div id="input-status"></div>
+<div id="browser-controls" hidden aria-label="Управление браузером">
+  <button id="fullscreen-toggle" type="button">На весь экран</button>
+  <button id="keyboard-toggle" type="button" aria-pressed="true">Отпустить клавиатуру</button>
+  <span id="browser-controls-status" role="status" aria-live="polite"></span>
+</div>
 <video id="movie" playsinline preload="none"></video>
 <div id="movie-tap">▶ click to play</div>
+<script src="wc3-toolbar.js?v=20261215a"></script>
 <script>
   window.__status = 'loading';
   window.__logs = [];
@@ -140,6 +154,7 @@
   // are served immutable).  The URL ?v= stays as a manual override fallback.
   window.__BUILD = (new URLSearchParams(location.search)).get('v') || '0';
   window.wc3StartEngine = function () {
+    document.getElementById('browser-controls').hidden = false;
     // Text files that the browser's sync-XHR text path would mangle are served
     // as <path>.b64 sidecars; preload the index so the engine fetches exact
     // bytes for them. Missing index = plain path (older mirrors).
