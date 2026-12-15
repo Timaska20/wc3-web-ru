@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -67,7 +68,7 @@ class ShellTest(unittest.TestCase):
         self.project = self.root / 'project'
         for directory in ['scripts', 'tools/casc-extract', 'third_party/CascLib/.git', 'bin']:
             (self.project / directory).mkdir(parents=True)
-        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'scripts/audio-manifest.py', 'scripts/select-terrain-manifest.py', 'tools/casc-extract/wc3casc.cpp']:
+        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'scripts/audio-manifest.py', 'scripts/select-terrain-manifest.py', 'scripts/prepare-cinematic-fallback.py', 'scripts/restore-cinematic-background.py', 'tools/casc-extract/wc3casc.cpp']:
             shutil.copy2(ROOT / rel, self.project / rel)
         (self.project / 'tools/casc-extract/extract-names.txt').write_text(
             'dummy only\nwar3.w3mod:_locales\\enus.w3mod:ui\\test-enus.txt\n'
@@ -93,6 +94,11 @@ exit 2
         self.extractor = self.root / 'mock-extractor'
         self.extractor.write_text('''#!/bin/sh
 set -eu
+if [ "$1" = extract ]; then
+  if [ "${WC3_TEST_PANEL:-missing}" = missing ]; then exit 1; fi
+  cp "$WC3_TEST_PANEL_FILE" "$4"
+  exit 0
+fi
 if [ "$1" = list ]; then
   if [ "${WC3_TEST_NO_OGG:-0}" = 1 ]; then
     printf '42\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.flac\\n' > "$3"
@@ -117,6 +123,14 @@ if [ "${WC3_TEST_CLIFF:-0}" = 1 ]; then
   mkdir -p "$out/terrainart/lordaeronsummer"
   printf 'DDS synthetic' > "$out/terrainart/lordaeronsummer/lords_cliff0.dds"
 fi
+if [ "${WC3_TEST_PANEL_BLP:-0}" = 1 ]; then
+  mkdir -p "$out/ui/widgets/escmenu/default"
+  printf 'locale blp' > "$out/ui/widgets/escmenu/default/cinematic-panel-background.blp"
+fi
+if [ "${WC3_TEST_PANEL_LOCALE:-0}" = 1 ]; then
+  mkdir -p "$out/_locales/ruru.w3mod/ui/widgets/escmenu/default"
+  printf 'russian blp' > "$out/_locales/ruru.w3mod/ui/widgets/escmenu/default/cinematic-panel-background.blp"
+fi
 if [ "${WC3_TEST_NO_OGG:-0}" = 1 ]; then
   printf 'synthetic flac' > "$out/sound/interface/bigbuttonclick.flac"
 else
@@ -126,6 +140,14 @@ fi
 printf 'extract-list done: ok=4 fail=0\\n'
 ''')
         self.extractor.chmod(0o755)
+        self.panel_data = self.root / 'synthetic-panel.dds'
+        panel_header = bytearray(128)
+        panel_header[:4] = b'DDS '
+        struct.pack_into('<I', panel_header, 4, 124)
+        struct.pack_into('<II', panel_header, 12, 4, 4)
+        struct.pack_into('<II', panel_header, 76, 32, 4)
+        panel_header[84:88] = b'DXT5'
+        self.panel_data.write_bytes(bytes(panel_header) + bytes(16))
         converter = self.project / 'scripts/convert-extracted-audio.py'
         converter.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, sys
@@ -147,7 +169,7 @@ else:
 ''')
         converter.chmod(0o755)
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ['PATH'],
-                        MOCK_EXTRACTOR=str(self.extractor), WC3_JOBS='2')
+                        MOCK_EXTRACTOR=str(self.extractor), WC3_TEST_PANEL_FILE=str(self.panel_data), WC3_JOBS='2')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -208,6 +230,35 @@ else:
         self.assertEqual((stage / 'terrain-names.txt').read_text().splitlines(), [expected])
         self.assertIn(expected, (stage / 'extract-names.txt').read_text().splitlines())
         self.assertEqual((out / 'terrainart/lordaeronsummer/lords_cliff0.dds').read_bytes(), b'DDS synthetic')
+
+    def test_hd_panel_added_to_full_new_mirror_when_missing(self):
+        out = self.root / 'panel mirror'
+        before = digest_tree(self.install)
+        result = self._run(self.install, out, WC3_TEST_PANEL='present')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        panel = out / 'ui/widgets/escmenu/default/cinematic-panel-background.dds'
+        self.assertEqual(panel.read_bytes(), self.panel_data.read_bytes())
+        self.assertEqual(digest_tree(self.install), before)
+
+    def test_hd_panel_does_not_replace_merged_base_or_locale_blp(self):
+        for key, expected in [('WC3_TEST_PANEL_BLP', b'locale blp'), ('WC3_TEST_PANEL_LOCALE', b'russian blp')]:
+            with self.subTest(layer=key):
+                out = self.root / ('panel ' + key)
+                result = self._run(self.install, out, WC3_TEST_PANEL='present', WC3_LOCALE='ruRU', **{key:'1'})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                path = out / 'ui/widgets/escmenu/default/cinematic-panel-background.blp'
+                self.assertEqual(path.read_bytes(), expected)
+                self.assertFalse(path.with_suffix('.dds').exists())
+
+    def test_hd_panel_unsupported_or_unavailable_does_not_abort_full_build(self):
+        for mode in ('missing', 'bad'):
+            with self.subTest(mode=mode):
+                out = self.root / ('panel ' + mode)
+                if mode == 'bad': self.panel_data.write_bytes(b'bad')
+                result = self._run(self.install, out, WC3_TEST_PANEL=mode)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('WARNING: optional HD cinematic background', result.stderr)
+                self.assertFalse((out / 'ui/widgets/escmenu/default/cinematic-panel-background.dds').exists())
 
     def test_casc_cliff_does_not_duplicate_original_manifest(self):
         original = self.project / 'tools/casc-extract/extract-names.txt'

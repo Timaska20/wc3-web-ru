@@ -161,6 +161,11 @@ PY
 rm -- "$STAGE/extracted/.wc3-audio-conversion-stage" "$STAGE/extracted/.wc3-audio-conversion.json"
 python3 "$HERE/scripts/make-mirror.py" "$STAGE/extracted" "$OUT"
 
+# In WC3 3.0.1 the classic cinematic layout can reference an HD-layer DDS.
+# Supply just this optional art only when the merged base/locale mirror has
+# neither competing BLP nor DDS; keep the original installation read-only.
+python3 "$HERE/scripts/prepare-cinematic-fallback.py" "$WC3" "$OUT" "$TP/wc3casc" "$STAGE"
+
 # A successful extractor exit alone is not sufficient: it reports individual
 # missing entries but can still exit zero. These are a minimum, not a proof
 # that every campaign, voice, map, language or resource works.
