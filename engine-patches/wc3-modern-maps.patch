@@ -1695,3 +1695,140 @@ index 92a290a..8d3f5b3 100644
  native CameraSetupSetField takes camerasetup whichSetup, camerafield whichField, real value, real duration returns nothing
  native CameraSetupGetField takes camerasetup whichSetup, camerafield whichField returns real
  native CameraSetupSetDestPosition takes camerasetup whichSetup, real x, real y, real duration returns nothing
+diff --git a/renderer/r_local.h b/renderer/r_local.h
+index 3b5bcb0..0ee9fd1 100644
+--- a/renderer/r_local.h
++++ b/renderer/r_local.h
+@@ -264,6 +264,7 @@ enum {
+     TEX_FONT,
+     TEX_WHITE,
+     TEX_BLACK,
++    TEX_TRANSPARENT,
+     TEX_PLACEHOLDER,
+     TEX_BLOB_SHADOW,
+     TEX_LOADING_INDICATOR,
+diff --git a/renderer/r_main.c b/renderer/r_main.c
+index 2c1cb25..bf4f748 100644
+--- a/renderer/r_main.c
++++ b/renderer/r_main.c
+@@ -1,4 +1,5 @@
+ #include "r_local.h"
++#include "r_optional_ui.h"
+ #include "r_game.h"
+ #include "stb/stb_image.h"
+ #define STB_IMAGE_WRITE_IMPLEMENTATION
+@@ -305,9 +306,10 @@ texture_t *R_LoadTexture(cstring_t textureFilename) {
+     }
+     /* Missing registrations are resident too: repeated draw paths must not search every MPQ again. */
+     fprintf(stderr, "R_LoadTexture: not found: %s\n", textureFilename);
+-    R_CacheLoadedTexture(textureFilename, tr.texture[TEX_PLACEHOLDER]);
+-    if (candidates.scoped) R_CacheLoadedTexture(candidates.path[0], tr.texture[TEX_PLACEHOLDER]);
+-    return tr.texture[TEX_PLACEHOLDER];
++    texture = tr.texture[R_IsOptionalUiOverlay(textureFilename) ? TEX_TRANSPARENT : TEX_PLACEHOLDER];
++    R_CacheLoadedTexture(textureFilename, texture);
++    if (candidates.scoped) R_CacheLoadedTexture(candidates.path[0], texture);
++    return texture;
+ }
+ 
+ rendertarget_t *R_AllocateRenderTexture(GLsizei width,
+@@ -768,6 +770,7 @@ void R_InitRenderer(uint32_t width, uint32_t height) {
+ 
+     tr.buffer[RBUF_TEMP1] = R_MakeVertexArrayObject(NULL, 0);
+     tr.texture[TEX_WHITE] = R_AllocateSinglePixelTexture(0xffffffff);
++    tr.texture[TEX_TRANSPARENT] = R_AllocateSinglePixelTexture(0x00000000);
+     tr.texture[TEX_BLACK] = R_AllocateSinglePixelTexture(0xff000000);
+     tr.texture[TEX_PLACEHOLDER] = R_MakePlaceholderTexture();
+     tr.texture[TEX_BLOB_SHADOW] = R_MakeBlobShadowTexture();
+diff --git a/renderer/r_optional_ui.h b/renderer/r_optional_ui.h
+new file mode 100644
+index 0000000..1dd5df7
+--- /dev/null
++++ b/renderer/r_optional_ui.h
+@@ -0,0 +1,28 @@
++#pragma once
++
++/* Some classic resource sets omit these optional widescreen/HD overlays. A
++ * missing overlay should contribute no pixels, rather than cover the HUD with
++ * the missing-art checkerboard. Exact paths only; other missing art stays visible. */
++static bool R_IsOptionalUiOverlay(const char *name) {
++    static const char *const paths[] = {
++        "ui/console/human/humanuitile05overlay", "ui/console/human/humanuitile06overlay",
++        "ui/console/orc/orcuitile05overlay", "ui/console/orc/orcuitile06overlay",
++        "ui/console/nightelf/nightelfuitile05overlay", "ui/console/nightelf/nightelfuitile06overlay",
++        "ui/console/undead/undeaduitile05overlay", "ui/console/undead/undeaduitile06overlay",
++        "ui/widgets/escmenu/default/cinematic-panel-background",
++        NULL
++    };
++    if (!name) return false;
++    for (const char *const *path = paths; *path; ++path) {
++        const char *a = name, *b = *path;
++        while (*a && *b) {
++            unsigned char c = (unsigned char)*a++;
++            if (c == '\\') c = '/';
++            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
++            if (c != (unsigned char)*b) break;
++            b++;
++        }
++        if (!*b && (!*a || !strcasecmp(a, ".blp") || !strcasecmp(a, ".dds"))) return true;
++    }
++    return false;
++}
+diff --git a/renderer/r_texture.c b/renderer/r_texture.c
+index 1d6ed79..b0a73d1 100644
+--- a/renderer/r_texture.c
++++ b/renderer/r_texture.c
+@@ -121,7 +121,7 @@ void R_CacheLoadedTexture(cstring_t name, texture_t *texture) {
+     entry->name = ri.MemAlloc(strlen(name) + 1);
+     strcpy(entry->name, name);
+     entry->texture = texture;
+-    entry->owns_texture = texture != tr.texture[TEX_PLACEHOLDER];
++    entry->owns_texture = texture != tr.texture[TEX_PLACEHOLDER] && texture != tr.texture[TEX_TRANSPARENT];
+     entry->streamed = false;
+     entry->pinned = false;
+     entry->generation = 0;
+diff --git a/tests/test_renderer_model.c b/tests/test_renderer_model.c
+index a44c813..f1077dd 100644
+--- a/tests/test_renderer_model.c
++++ b/tests/test_renderer_model.c
+@@ -8,6 +8,12 @@
+ #include <stdarg.h>
+ #include <stdlib.h>
+ #include <setjmp.h>
++#include <float.h>
++
++#ifdef __EMSCRIPTEN__
++/* This isolated renderer harness supplies its own fixture filesystem. */
++void FS_EnsureRemoteMapFile(cstring_t filename) { (void)filename; }
++#endif
+ 
+ static cparticle_t emitted[16];
+ static uint32_t emit_count;
+@@ -1329,6 +1335,28 @@ TEST(renderer_texture, persistent_then_streamed_remains_pinned) {
+     R_ShutdownTextureCache();
+ }
+ 
++TEST(renderer_texture, transparent_builtin_survives_cache_reclaim_and_shutdown) {
++    static texture_t transparent = { .texid = 777 };
++    texture_t *unused = reset_texture_registry();
++    test_free(unused);
++    tr.texture[TEX_TRANSPARENT] = &transparent;
++    r_load_streamed = true;
++    R_CacheLoadedTexture("ui/console/orc/orcuitile05overlay", &transparent);
++    R_CacheLoadedTexture("ui/console/orc/orcuitile06overlay", &transparent);
++    r_load_streamed = false;
++    T_ASSERT(r_image_cache && !r_image_cache->owns_texture);
++    T_ASSERT(r_image_cache->next && !r_image_cache->next->owns_texture);
++    R_AdvanceTextureGeneration();
++    R_ReclaimStreamedTextures(0);
++    T_EQ(texture_delete_count, 0);
++    T_ASSERT(R_FindLoadedTexture("ui/console/orc/orcuitile05overlay") == &transparent);
++    R_ReleaseTexture(&transparent);
++    T_EQ(texture_delete_count, 0);
++    R_ShutdownTextureCache();
++    T_EQ(texture_delete_count, 0);
++    tr.texture[TEX_TRANSPARENT] = NULL;
++}
++
+ TEST(renderer_texture, streamed_then_persistent_becomes_pinned) {
+     texture_t *texture = reset_texture_registry();
+ 

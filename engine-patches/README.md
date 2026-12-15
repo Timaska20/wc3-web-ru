@@ -4,6 +4,8 @@ The published engine is based on [rgnv/wc3-wasm](https://github.com/rgnv/wc3-was
 
 The patch adds bounded parsing for W3I v39, W3E v12 terrain, object format v3, and placement formats v12/v13, with conservative validation for uncertain data. It merges Russian map strings over default strings, fixes player-zero sound packets, maps modern neutral owner slots for this 16-slot engine, and adds several JASS natives used during campaign startup. HD water parameters, camera type, HUD skin, and some color, skin, pitch and roll settings are currently ignored; modern maps with more than 12 non-neutral players are not supported correctly.
 
+When specific optional console overlays or the cinematic panel background are absent, the renderer uses transparency instead of a missing-texture checkerboard. Existing files and other missing textures keep their usual behavior. A browser test confirmed the cinematic stripe disappeared; the post-cinematic HUD overlay still needs testing on an actual player system.
+
 Private testing parsed W3I and placement data from 79 campaign maps, 208 object files, and W3E terrain from 408 maps. In a browser smoke test the first prologue progressed through Russian dialogue to its objective and HUD; terrain rendering improved, but some cliff textures and UI images were missing and the world view was black after the cinematic. Controls and completion were not confirmed. Other game scripts, cinematic videos, sounds and network play may still be incomplete.
 
 ## Synthetic parser checks
@@ -14,6 +16,7 @@ After preparing and patching the upstream engine, run on Linux or WSL with a C c
 python3 engine-patches/tests/test_w3i_object.py /path/to/open-realm
 python3 engine-patches/tests/regression.py /path/to/open-realm
 python3 engine-patches/tests/test_w3e_portable.py /path/to/open-realm
+cc -I/path/to/open-realm engine-patches/tests/test_optional_ui.c -o /tmp/wc3-test-optional-ui && /tmp/wc3-test-optional-ui
 ```
 
 The tests generate their own input; they do not need Warcraft III files.
