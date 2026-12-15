@@ -10,6 +10,8 @@ Modern scenery skin tables supply missing tree, rock and doodad model paths; loc
 
 Unit skin model paths now resolve missing character models, and a classic border atlas is no longer drawn as an HD portrait cover. A private browser test showed the Prophet's portrait and its frame during dialogue; the HUD portrait and inventory label still need visual confirmation. An objective message was cramped in the tested browser.
 
+MDX AddAlpha layers now apply layer opacity once before source-alpha additive blending. A controlled browser A/B on the first prologue found that only the Prophet's circle changed within the captured scene; full visual parity remains unverified. Weather still uses a single emitter per effect and can appear much sparser than in the original game.
+
 Private testing parsed W3I and placement data from 79 campaign maps, 208 object files, and W3E terrain from 408 maps. In a browser smoke test the first prologue progressed through Russian dialogue to its objective and HUD; terrain rendering improved, but some cliff textures and UI images were missing and the world view was black after the cinematic. Controls and completion were not confirmed. Other game scripts, cinematic videos, sounds and network play may still be incomplete.
 
 ## Synthetic parser checks
@@ -25,9 +27,10 @@ python3 engine-patches/tests/test_scenery.py /path/to/open-realm
 python3 engine-patches/tests/test_inventory_font.py /path/to/open-realm/games/warcraft-3/game/hud/hud_infopanel.c
 cc -O0 -ffunction-sections -fdata-sections -Iengine-patches/tests/stubs -I/path/to/open-realm/games/warcraft-3 -I/path/to/open-realm engine-patches/tests/test_portrait.c -Wl,--gc-sections -o /tmp/wc3-test-portrait && /tmp/wc3-test-portrait
 cc -O0 -std=gnu11 -ffunction-sections -fdata-sections -I/path/to/open-realm -I/path/to/open-realm/client -I/path/to/open-realm/games/warcraft-3 engine-patches/tests/test_unit_skin.c /path/to/open-realm/games/warcraft-3/sheet/sheet.c -Wl,--gc-sections -o /tmp/wc3-test-unit-skin && /tmp/wc3-test-unit-skin
+node engine-patches/tests/test-addalpha.mjs /path/to/open-realm
 ```
 
-The tests generate their own input; they do not need Warcraft III files.
+The tests generate their own input; they do not need Warcraft III files. The WebGL test also requires Node.js, `playwright-core`, and a Chromium installation.
 
 ## Build used for this bundle
 

@@ -2079,6 +2079,28 @@ index 6db6c79..7518a16 100644
          return false;
      }
      UI_ReadStringsInto(mapArchive, info);
+diff --git a/games/warcraft-3/renderer/mdx/r_mdx_geoset.c b/games/warcraft-3/renderer/mdx/r_mdx_geoset.c
+index d4c1e7f..11af848 100644
+--- a/games/warcraft-3/renderer/mdx/r_mdx_geoset.c
++++ b/games/warcraft-3/renderer/mdx/r_mdx_geoset.c
+@@ -397,6 +397,9 @@ static void MDLX_RenderGeoset(mdxModel_t const *model,
+         if (alpha < EPSILON)
+             continue;
+         shader->state.layerAlpha = alpha;
++        /* AddAlpha uses SRC_ALPHA, ONE. Scaling both RGB and alpha in the
++         * shader would apply the animated layer opacity twice. */
++        shader->state.layerAlphaOnly = layer->blendMode == BLEND_MODE_ADDALPHA;
+         MDLX_BindLayerTextureAnimation(model, layer, frame);
+         uint32_t textureId = MDLX_EvaluateLayerTextureId(model, layer, frame);
+         mdxTexture_t const *modeltex = &model->textures[textureId];
+@@ -416,6 +419,7 @@ static void MDLX_RenderGeoset(mdxModel_t const *model,
+     R_Call(glDepthMask, GL_TRUE);
+     shader->state.unshaded = forceUnshaded;
+     shader->state.layerAlpha = 1.0f;
++    shader->state.layerAlphaOnly = false;
+     shader->state.geosetColor = (vec4_t){ 1.0f, 1.0f, 1.0f, 1.0f };
+ }
+ 
 diff --git a/games/warcraft-3/renderer/w3m/r_war3map.c b/games/warcraft-3/renderer/w3m/r_war3map.c
 index 64acbe5..b8ecfa4 100644
 --- a/games/warcraft-3/renderer/w3m/r_war3map.c
@@ -2286,10 +2308,18 @@ index 2985034..41d2d0d 100644
  struct client_static cls;
  refExport_t re;
 diff --git a/renderer/r_local.h b/renderer/r_local.h
-index 3b5bcb0..0ee9fd1 100644
+index 3b5bcb0..858f639 100644
 --- a/renderer/r_local.h
 +++ b/renderer/r_local.h
-@@ -264,6 +264,7 @@ enum {
+@@ -219,6 +219,7 @@ typedef struct modelState_s {
+     int shadowmap;
+     int fogOfWar;
+     float layerAlpha;
++    bool layerAlphaOnly;
+     vec4_t geosetColor;
+     mat3_t uvMatrix;
+     bool alphaKey;
+@@ -264,6 +265,7 @@ enum {
      TEX_FONT,
      TEX_WHITE,
      TEX_BLACK,
@@ -2363,6 +2393,28 @@ index 0000000..1dd5df7
 +    }
 +    return false;
 +}
+diff --git a/renderer/r_shader.c b/renderer/r_shader.c
+index 6f47a0d..282c187 100644
+--- a/renderer/r_shader.c
++++ b/renderer/r_shader.c
+@@ -379,6 +379,7 @@ const shader_desc_t sd_model = {
+         UNIFORM(shadowmap,                 UT_SAMPLER_2D, PRECISION_LOW),
+         UNIFORM(fogOfWar,                  UT_SAMPLER_2D, PRECISION_LOW),
+         UNIFORM(layerAlpha,                UT_FLOAT,      PRECISION_LOW),
++        UNIFORM(layerAlphaOnly,            UT_BOOL,       PRECISION_LOW),
+         UNIFORM(geosetColor,               UT_FLOAT_VEC4, PRECISION_LOW),
+         UNIFORM(uvMatrix,                  UT_FLOAT_MAT3, PRECISION_HIGH),
+         UNIFORM(alphaKey,                  UT_BOOL,       PRECISION_LOW),
+@@ -499,7 +500,8 @@ const shader_desc_t sd_model = {
+         "  vec2 uv = (u_uvMatrix * vec3(v_texcoord, 1.0)).xy;\n"
+         "  vec4 col = texture(u_texture, uv);\n"
+         "  col *= u_geosetColor;\n"
+-        "  col *= u_layerAlpha;\n"
++        "  if (u_layerAlphaOnly) col.a *= u_layerAlpha;\n"
++        "  else col *= u_layerAlpha;\n"
+         "  col *= v_color;\n"
+         "  if (!u_unshaded) {\n"
+         "    vec3 light = v_lighting;\n"
 diff --git a/renderer/r_texture.c b/renderer/r_texture.c
 index 1d6ed79..b0a73d1 100644
 --- a/renderer/r_texture.c
