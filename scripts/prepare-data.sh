@@ -85,6 +85,27 @@ python3 "$HERE/scripts/audio-manifest.py" "$STAGE/casc-names.txt" \
     --locale "$LOCALE" --include-all
 cat "$STAGE/audio-names.txt" >> "$STAGE/extract-names.txt"
 
+# Current CASC installations may store classic terrain cliffs as DDS files
+# absent from the pinned legacy list. Select only safe base-layer cliff names.
+python3 "$HERE/scripts/select-terrain-manifest.py" "$STAGE/casc-names.txt" \
+    "$STAGE/terrain-names.txt"
+python3 - "$STAGE/extract-names.txt" "$STAGE/terrain-names.txt" <<'PY'
+from pathlib import Path
+import sys
+manifest, terrain = map(Path, sys.argv[1:])
+canonical = lambda value: value.replace('/', '\\').lower()
+text = manifest.read_text(encoding='utf-8')
+existing = {canonical(name) for name in text.splitlines()}
+with manifest.open('a', encoding='utf-8', newline='\n') as out:
+    if text and not text.endswith(('\n', '\r')):
+        out.write('\n')
+    for name in terrain.read_text(encoding='utf-8').splitlines():
+        key = canonical(name)
+        if key not in existing:
+            out.write(name + '\n')
+            existing.add(key)
+PY
+
 # Failed optional names can be normal on some editions; retain diagnostics.
 "$TP/wc3casc" extract-list "$WC3" \
     "$STAGE/extract-names.txt" "$STAGE/extracted" 2>&1 | tee "$STAGE/extraction.log"

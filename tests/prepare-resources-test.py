@@ -67,7 +67,7 @@ class ShellTest(unittest.TestCase):
         self.project = self.root / 'project'
         for directory in ['scripts', 'tools/casc-extract', 'third_party/CascLib/.git', 'bin']:
             (self.project / directory).mkdir(parents=True)
-        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'scripts/audio-manifest.py', 'tools/casc-extract/wc3casc.cpp']:
+        for rel in ['scripts/prepare-data.sh', 'scripts/make-mirror.py', 'scripts/audio-manifest.py', 'scripts/select-terrain-manifest.py', 'tools/casc-extract/wc3casc.cpp']:
             shutil.copy2(ROOT / rel, self.project / rel)
         (self.project / 'tools/casc-extract/extract-names.txt').write_text(
             'dummy only\nwar3.w3mod:_locales\\enus.w3mod:ui\\test-enus.txt\n'
@@ -100,6 +100,10 @@ if [ "$1" = list ]; then
     printf '42\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.ogg\\n' > "$3"
     printf '8\\twar3.w3mod:sound\\\\interface\\\\bigbuttonclick.mp3\\n' >> "$3"
   fi
+  if [ "${WC3_TEST_CLIFF:-0}" = 1 ]; then
+    printf '128\\twar3.w3mod:terrainart\\\\lordaeronsummer\\\\lords_cliff0.dds\\n' >> "$3"
+    printf '128\\twar3.w3mod:_hd.w3mod:terrainart\\\\lordaeronsummer\\\\lords_cliff0.dds\\n' >> "$3"
+  fi
   exit 0
 fi
 out="$4/war3.w3mod"
@@ -109,6 +113,10 @@ printf synthetic > "$out/ui/framedef/glue/battlenetmain.fdf"
 if [ "${WC3_TEST_NO_STRINGS:-0}" != 1 ]; then printf synthetic > "$out/ui/framedef/globalstrings.fdf"; fi
 if [ "${WC3_TEST_PARTIAL:-0}" != 1 ]; then printf synthetic > "$out/campaign/classic/roc/human01.w3m"; fi
 printf synthetic > "$out/maps/test.w3m"
+if [ "${WC3_TEST_CLIFF:-0}" = 1 ]; then
+  mkdir -p "$out/terrainart/lordaeronsummer"
+  printf 'DDS synthetic' > "$out/terrainart/lordaeronsummer/lords_cliff0.dds"
+fi
 if [ "${WC3_TEST_NO_OGG:-0}" = 1 ]; then
   printf 'synthetic flac' > "$out/sound/interface/bigbuttonclick.flac"
 else
@@ -190,6 +198,27 @@ else:
         result = self._run(self.install, self.root / 'missing strings', WC3_TEST_NO_STRINGS='1')
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ui/framedef/globalstrings.fdf', result.stderr)
+
+    def test_casc_cliff_manifest_is_merged_into_preparation(self):
+        out = self.root / 'cliff mirror'
+        result = self._run(self.install, out, WC3_TEST_CLIFF='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        expected = 'war3.w3mod:terrainart\\lordaeronsummer\\lords_cliff0.dds'
+        stage = Path(str(out) + '.stage')
+        self.assertEqual((stage / 'terrain-names.txt').read_text().splitlines(), [expected])
+        self.assertIn(expected, (stage / 'extract-names.txt').read_text().splitlines())
+        self.assertEqual((out / 'terrainart/lordaeronsummer/lords_cliff0.dds').read_bytes(), b'DDS synthetic')
+
+    def test_casc_cliff_does_not_duplicate_original_manifest(self):
+        original = self.project / 'tools/casc-extract/extract-names.txt'
+        with original.open('a') as stream:
+            stream.write('WAR3.W3MOD:TerrainArt/LordaeronSummer/Lords_Cliff0.DDS\n')
+        out = self.root / 'dedup mirror'
+        result = self._run(self.install, out, WC3_TEST_CLIFF='1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = Path(str(out) + '.stage/extract-names.txt').read_text().splitlines()
+        canonical = [line.replace('/', '\\').lower() for line in lines]
+        self.assertEqual(canonical.count('war3.w3mod:terrainart\\lordaeronsummer\\lords_cliff0.dds'), 1)
 
     def test_audio_failure_preserves_stage_and_never_publishes_mirror(self):
         out = self.root / 'bad audio'
