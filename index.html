@@ -70,6 +70,11 @@
     ENV: Object.assign({},
       (new URLSearchParams(location.search)).get('fow') === 'off' ? { W3_FOWOFF: '1' } : {},
       (new URLSearchParams(location.search)).get('audio') === 'dummy' ? { SDL_AUDIODRIVER: 'dummy' } : {}),
+    // Emscripten keeps its environment separately from Module.ENV. Apply
+    // explicitly before main so the optional diagnostic settings take effect.
+    preRun: [function () {
+      if (typeof ENV !== 'undefined') Object.assign(ENV, Module.ENV);
+    }],
     arguments: ['-data', '/data', '+com_maxfps', '60', '+fs_expansion', '1'].concat((() => {
       // Multiplayer transport: same-origin WS behind the site's /warcraft3/ws
       // route (lang: the LAN browser joins through this). ?ws=... overrides

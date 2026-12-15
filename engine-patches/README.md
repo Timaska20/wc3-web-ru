@@ -2,9 +2,9 @@
 
 The published engine is based on [rgnv/wc3-wasm](https://github.com/rgnv/wc3-wasm) at `8da85e6203c8c890200af5321330b00fb16da1ed`, whose setup script applies its patch series to `corepunch/open-realm` at `e478da8156d8e7d0e36e9d9a84f79986c047cd22`. Apply `wc3-modern-maps.patch` on top of that prepared source tree. The patch and tests contain no game assets.
 
-The patch adds bounded parsing for W3I v39, object format v3, and placement formats v12/v13, with conservative validation for uncertain data. It maps the modern neutral owner slots for this 16-slot engine and adds several JASS natives used during campaign startup. HD water parameters, camera type, HUD skin, and some color, skin, pitch and roll settings are currently ignored; modern maps with more than 12 non-neutral players are not supported correctly.
+The patch adds bounded parsing for W3I v39, W3E v12 terrain, object format v3, and placement formats v12/v13, with conservative validation for uncertain data. It merges Russian map strings over default strings, fixes player-zero sound packets, maps modern neutral owner slots for this 16-slot engine, and adds several JASS natives used during campaign startup. HD water parameters, camera type, HUD skin, and some color, skin, pitch and roll settings are currently ignored; modern maps with more than 12 non-neutral players are not supported correctly.
 
-Private testing parsed W3I and placement data from 79 campaign maps and 208 object files. A browser smoke test reached game and local-client initialization for the first prologue mission, but memory limits prevented confirming the rendered scene, controls or completion. Other game scripts, cinematic videos, sounds and network play may still be incomplete.
+Private testing parsed W3I and placement data from 79 campaign maps, 208 object files, and W3E terrain from 408 maps. In a browser smoke test the first prologue progressed through Russian dialogue to its objective and HUD; terrain rendering improved, but some cliff textures and UI images were missing and the world view was black after the cinematic. Controls and completion were not confirmed. Other game scripts, cinematic videos, sounds and network play may still be incomplete.
 
 ## Synthetic parser checks
 
@@ -13,6 +13,7 @@ After preparing and patching the upstream engine, run on Linux or WSL with a C c
 ```sh
 python3 engine-patches/tests/test_w3i_object.py /path/to/open-realm
 python3 engine-patches/tests/regression.py /path/to/open-realm
+python3 engine-patches/tests/test_w3e_portable.py /path/to/open-realm
 ```
 
 The tests generate their own input; they do not need Warcraft III files.
