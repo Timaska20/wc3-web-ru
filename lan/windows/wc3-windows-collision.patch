@@ -1,0 +1,34 @@
+--- a/games/warcraft-3/game/g_save.c
++++ b/games/warcraft-3/game/g_save.c
+@@ -2,6 +2,9 @@
+ #include <stdint.h>
+ #ifdef _WIN32
+ #include <windows.h>
++/* Win32 macros otherwise leak into this unity-built game module. */
++#undef GetClassName
++#undef far
+ #include <io.h>
+ #else
+ #include <unistd.h>
+--- a/games/warcraft-3/game/api/api_math.h
++++ b/games/warcraft-3/game/api/api_math.h
+@@ -18,7 +18,7 @@
+     //handle_t whichRect = jass_checkhandle(j, 1, "rect");
+     return 0;
+ }
+-uint32_t SetRect(jass_t *j) {
++uint32_t W3_SetRect(jass_t *j) {
+     box2_t *whichRect = jass_checkhandle(j, 1, "rect");
+     float minx = jass_checknumber(j, 2);
+     float miny = jass_checknumber(j, 3);
+--- a/games/warcraft-3/game/api/api_module.c
++++ b/games/warcraft-3/game/api/api_module.c
+@@ -357,7 +357,7 @@
+     { "Rect", Rect },
+     { "RectFromLoc", RectFromLoc },
+     { "RemoveRect", RemoveRect },
+-    { "SetRect", SetRect },
++    { "SetRect", W3_SetRect },
+     { "SetRectFromLoc", SetRectFromLoc },
+     { "MoveRectTo", MoveRectTo },
+     { "MoveRectToLoc", MoveRectToLoc },

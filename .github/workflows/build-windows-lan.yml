@@ -39,7 +39,7 @@ jobs:
           git -C engine-src checkout --quiet --detach e478da8156d8e7d0e36e9d9a84f79986c047cd22
           test "$(git -C engine-src rev-parse HEAD)" = e478da8156d8e7d0e36e9d9a84f79986c047cd22
           git -C engine-src -c user.name=builder -c user.email=builder@invalid am --quiet "$root"/wc3-wasm-src/patches/*.patch
-          for patch in wc3-modern-maps.patch wc3-lan-casefold.patch wc3-udp-loopback.patch; do
+          for patch in wc3-modern-maps.patch wc3-lan-casefold.patch wc3-udp-loopback.patch wc3-windows-collision.patch; do
             git -C "$root" show "HEAD:lan/windows/$patch" > "$root/$patch"
             git -C engine-src apply --check "$root/$patch"
             git -C engine-src apply "$root/$patch"
