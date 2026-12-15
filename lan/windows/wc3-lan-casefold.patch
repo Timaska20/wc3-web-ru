@@ -1,0 +1,94 @@
+--- a/common/common.c
++++ b/common/common.c
+@@ -588,6 +588,55 @@
+     }
+ }
+ 
++#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++
++/* Experimental fallback for the all-lowercase web resource mirror, not a
++ * general case-insensitive filesystem.  It is not a security boundary against
++ * concurrent modification of the resource directory. */
++#include <stdbool.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++
++static bool mirror_lowercase_path(const char *root, const char *name,
++                                  char *out, size_t out_size) {
++    char rel[PATH_MAX], target[PATH_MAX], resolved[PATH_MAX], base[PATH_MAX];
++    size_t used = 0, segment = 0;
++    struct stat st;
++    int n;
++    if (!root || !name || !*name || !out || !out_size ||
++        *name == '/' || *name == '\\') return false;
++    for (const unsigned char *p = (const unsigned char *)name;; p++) {
++        unsigned char ch = *p;
++        if (ch == ':' || (ch && ch < 32)) return false;
++        if (!ch || ch == '/' || ch == '\\') {
++            if (!segment || (segment == 1 && rel[used - 1] == '.') ||
++                (segment == 2 && rel[used - 1] == '.' && rel[used - 2] == '.')) return false;
++            if (!ch) break;
++            if (used + 1 >= sizeof(rel)) return false;
++            rel[used++] = '/';
++            segment = 0;
++        } else {
++            if (used + 1 >= sizeof(rel)) return false;
++            rel[used++] = ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch;
++            segment++;
++        }
++    }
++    rel[used] = '\0';
++    if (!realpath(root, base)) return false;
++    n = snprintf(target, sizeof(target), "%s/%s", base, rel);
++    if (n < 0 || (size_t)n >= sizeof(target) || !realpath(target, resolved)) return false;
++    size_t base_len = strlen(base);
++    if (strcmp(base, "/") && (strncmp(resolved, base, base_len) || resolved[base_len] != '/')) return false;
++    if (stat(resolved, &st) || !S_ISREG(st.st_mode)) return false;
++    n = snprintf(out, out_size, "%s", resolved);
++    return n >= 0 && (size_t)n < out_size;
++}
++
++#endif
++
+ static void FS_ForEachDiskEntry(cstring_t dirname, fsDiskEntryFunc_t func, void *userData) {
+     if (!dirname || !*dirname || !func) {
+         return;
+@@ -1010,7 +1059,13 @@
+ 
+         if (!gameDirs[i][0]) continue;
+         FS_MakeDiskPath(gameDirs[i], fileName, path, sizeof(path));
+-        if (!FS_FileOnDiskExists(path)) continue;
++        if (!FS_FileOnDiskExists(path)) {
++#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++            if (!mirror_lowercase_path(gameDirs[i], fileName, path, sizeof(path))) continue;
++#else
++            continue;
++#endif
++        }
+         snprintf(out, out_size, "%s", path);
+         return true;
+     }
+@@ -1043,6 +1098,9 @@
+         if (FS_FileOnDiskExists(path)) {
+             return true;
+         }
++#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++        if (mirror_lowercase_path(gameDirs[i], fileName, path, sizeof(path))) return true;
++#endif
+ #ifdef SC2
+         if (FS_PathHasExtension(fileName, ".SC2Components") && FS_DirectoryExists(path)) {
+             return true;
+@@ -1190,6 +1248,10 @@
+         }
+         FS_MakeDiskPath(gameDirs[i], filename, path, sizeof(path));
+         file = fopen(path, "rb");
++#if !defined(__EMSCRIPTEN__) && !defined(_WIN32)
++        if (!file && mirror_lowercase_path(gameDirs[i], filename, path, sizeof(path)))
++            file = fopen(path, "rb");
++#endif
+         if (!file) {
+             continue;
+         }

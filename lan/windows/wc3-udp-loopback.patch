@@ -1,0 +1,47 @@
+--- a/common/net.c
++++ b/common/net.c
+@@ -292,7 +292,7 @@
+     return netsrc == NS_CLIENT ? "client" : "server";
+ }
+ 
+-static net_socket_t NET_UDPSocket(unsigned short port) {
++static net_socket_t NET_UDPSocket(unsigned short port, bool loopback_only) {
+     net_socket_t newsocket;
+     int flag = 1;
+     struct sockaddr_in addr;
+@@ -307,7 +307,7 @@
+ 
+     memset(&addr, 0, sizeof(addr));
+     addr.sin_family = AF_INET;
+-    addr.sin_addr.s_addr = INADDR_ANY;
++    addr.sin_addr.s_addr = htonl(loopback_only ? INADDR_LOOPBACK : INADDR_ANY);
+     addr.sin_port = htons(port);
+ 
+     if (bind(newsocket, (struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR) {
+@@ -331,7 +331,7 @@
+ #endif
+ 
+     if (port) {
+-        fprintf(stderr, "NET_UDPSocket: bound UDP 0.0.0.0:%u\n", (unsigned)port);
++        fprintf(stderr, "NET_UDPSocket: bound UDP %s:%u\n", loopback_only ? "127.0.0.1" : "0.0.0.0", (unsigned)port);
+     } else {
+         fprintf(stderr, "NET_UDPSocket: bound ephemeral client UDP port\n");
+     }
+@@ -355,7 +355,7 @@
+     if (netsrc == NS_SERVER && udp_sockets[NS_SERVER] == NET_INVALID_SOCKET) {
+         unsigned short port = NET_GamePort();
+         fprintf(stderr, "NET_OpenIP: opening server socket on UDP port %u\n", (unsigned)port);
+-        udp_sockets[NS_SERVER] = NET_UDPSocket(port);
++        udp_sockets[NS_SERVER] = NET_UDPSocket(port, true);
+     }
+     if (netsrc == NS_CLIENT && udp_sockets[NS_CLIENT] == NET_INVALID_SOCKET) {
+ #ifdef __EMSCRIPTEN__
+@@ -368,7 +368,7 @@
+         return;
+ #else
+         fprintf(stderr, "NET_OpenIP: opening client socket on ephemeral UDP port\n");
+-        udp_sockets[NS_CLIENT] = NET_UDPSocket(0);
++        udp_sockets[NS_CLIENT] = NET_UDPSocket(0, false);
+ #endif
+     }
+ }
