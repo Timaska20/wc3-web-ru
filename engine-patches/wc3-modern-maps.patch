@@ -16,6 +16,72 @@ index 6ad3fc3..174da94 100644
  4. **Client** (`cl_parse.c`) decodes the packet, resolves configstring path and entity-relative origin, then calls `S_PlaySoundPacket`.
  5. `S_PlaySoundPacket` loads and normalizes the WAV or MP3 from the MPQ, then mixes it with the packet's volume and attenuation.
  
+diff --git a/client/cl_configstrings.c b/client/cl_configstrings.c
+index 11e267b..25aaabf 100644
+--- a/client/cl_configstrings.c
++++ b/client/cl_configstrings.c
+@@ -5,10 +5,40 @@
+  * pass and the late replacement pass so those lifecycles cannot be confused.
+  */
+ #include <stdlib.h>
++#include <limits.h>
++#include <strings.h>
+ 
+ #include "client.h"
++#include "cl_portrait_path.h"
+ #include "sound/s_local.h"
+ 
++static bool cl_portrait_attempted[MAX_MODELS];
++
++/* Only resolve a companion once it is actually shown.  In the browser,
++ * FS_ReadFile triggers the local-mirror fetch that FS_FileExists cannot. */
++model_t *CL_PortraitModel(uint32_t model) {
++    PATHSTR portrait;
++    uint32_t size = 0;
++    void *data;
++    if (model >= MAX_MODELS) return NULL;
++    if (cl.portraits[model] || cl_portrait_attempted[model]) return cl.portraits[model];
++    cl_portrait_attempted[model] = true;
++    if (!CL_PortraitPath(cl.configstrings[CS_MODELS + model], portrait, sizeof(portrait))) return NULL;
++    data = FS_ReadFile(portrait, &size);
++    if (!data) {
++        /* Some installations keep a portrait under the legacy MDL name. */
++        size_t length = strlen(portrait);
++        if (length >= 4 && !strcasecmp(portrait + length - 4, ".mdx")) {
++            portrait[length - 1] = 'l';
++            data = FS_ReadFile(portrait, &size);
++        }
++    }
++    if (!data) return NULL;
++    FS_FreeFile(data);
++    if (size) cl.portraits[model] = re.LoadModel(portrait);
++    return cl.portraits[model];
++}
++
+ /* Avoid reloading a resource when the server resends the same configstring. */
+ static bool CL_SameResource(void const *handle, cstring_t olds, cstring_t name) {
+     return handle && name && name[0] && olds && !strcmp(olds, name);
+@@ -22,19 +52,10 @@ static void CL_RegisterModelConfigString(uint32_t index, bool replace, cstring_t
+     if (replace && CL_SameResource(cl.models[model], olds, name)) return;
+     if (cl.models[model]) SAFE_DELETE(cl.models[model], re.ReleaseModel);
+     if (cl.portraits[model]) SAFE_DELETE(cl.portraits[model], re.ReleaseModel);
++    cl_portrait_attempted[model] = false;
+     if (!*name) return;
+-    PATHSTR portrait = { 0 };
+-    cstring_t ext = strstr(name, ".m");
+-    if (ext) {
+-        size_t base_len = (size_t)(ext - name);
+-        if (base_len >= sizeof(portrait)) base_len = sizeof(portrait) - 1;
+-        memcpy(portrait, name, base_len);
+-        portrait[base_len] = '\0';
+-        snprintf(portrait + base_len, sizeof(portrait) - base_len, "_Portrait%s", ext);
+-    }
+     cl.models[model] = re.LoadModel(name);
+     if (!cl.models[model]) fprintf(stderr, "CL_RegisterModelConfigString: failed to load %s\n", name);
+-    if (portrait[0] && FS_FileExists(portrait)) cl.portraits[model] = re.LoadModel(portrait);
+ }
+ 
+ /* Register one image configstring during refresh preparation or a late update. */
 diff --git a/client/cl_parse.c b/client/cl_parse.c
 index f3f33df..2dc00b0 100644
 --- a/client/cl_parse.c
@@ -89,6 +155,61 @@ index f3f33df..2dc00b0 100644
  /* High entity numbers set the packed short's sign bit; playback must retain all 13 entity bits. */
  TEST(client_sound, packed_entity_above_4095_reaches_mixer) {
      static uint32_t const entities[] = { 4095, 4096, 4257, 8191 };
+diff --git a/client/cl_portrait_path.h b/client/cl_portrait_path.h
+new file mode 100644
+index 0000000..6ac9cff
+--- /dev/null
++++ b/client/cl_portrait_path.h
+@@ -0,0 +1,24 @@
++#pragma once
++
++/* Warcraft model strings frequently omit the extension.  Portrait companions
++ * in the prepared client data use MDX even when the unit specifies MDL. */
++static bool CL_PortraitPath(const char *name, char *out, size_t out_size) {
++    const char *dot, *slash, *backslash;
++    size_t stem;
++    const char *extension = ".mdx";
++    int length;
++    if (!name || !*name || !out || !out_size) return false;
++    dot = strrchr(name, '.');
++    slash = strrchr(name, '/');
++    backslash = strrchr(name, '\\');
++    if (dot && ((slash && dot < slash) || (backslash && dot < backslash))) dot = NULL;
++    if (dot && strcasecmp(dot, ".mdx") && strcasecmp(dot, ".mdl")) {
++        /* Preserve the previous extension-based behavior for other engines. */
++        if (dot[1] != 'm' && dot[1] != 'M') return false;
++        extension = dot;
++    }
++    stem = dot ? (size_t)(dot - name) : strlen(name);
++    if (!stem || stem > INT_MAX) return false;
++    length = snprintf(out, out_size, "%.*s_Portrait%s", (int)stem, name, extension);
++    return length > 0 && (size_t)length < out_size;
++}
+diff --git a/client/cl_scrn.c b/client/cl_scrn.c
+index 94ff3d5..bacce2c 100644
+--- a/client/cl_scrn.c
++++ b/client/cl_scrn.c
+@@ -950,7 +950,7 @@ void SCR_LayoutDrawPortrait(uiFrame_t const *frame, rect_t const *screen) {
+         screen->h / UI_BASE_HEIGHT
+     };
+     uint32_t const model_index = frame->tex.index;
+-    model_t const *port = model_index < MAX_MODELS ? cl.portraits[model_index] : NULL;
++    model_t const *port = CL_PortraitModel(model_index);
+     model_t const *model = model_index < MAX_MODELS ? cl.models[model_index] : NULL;
+     model_t const *draw  = port ? port : model;
+     cstring_t anim = (frame->text && *frame->text) ? frame->text : "Portrait";
+diff --git a/client/client.h b/client/client.h
+index c1a7335..0223c97 100644
+--- a/client/client.h
++++ b/client/client.h
+@@ -205,6 +205,7 @@ void V_RenderView(void);
+ void V_Shutdown(void);
+ void CL_PrepRefresh(void);
+ void CL_RegisterConfigString(uint32_t index);
++model_t *CL_PortraitModel(uint32_t model);
+ void CL_UpdateConfigString(uint32_t index, cstring_t olds);
+ void CL_RestartRefresh(void);
+ // cl_parse.c
 diff --git a/common/w3e_vertex.h b/common/w3e_vertex.h
 new file mode 100644
 index 0000000..e8df71a
@@ -1309,6 +1430,77 @@ index 0fc2070..cb893c9 100644
  uint32_t SetPlayerRaceSelectable(jass_t *j) {
      player_t *player = jass_checkhandle(j, 1, "player");
      if (player) PLAYER_CLIENT(player)->jass.race_selectable = jass_checkboolean(j, 2);
+diff --git a/games/warcraft-3/game/g_metadata.c b/games/warcraft-3/game/g_metadata.c
+index 7506f63..2f6977e 100644
+--- a/games/warcraft-3/game/g_metadata.c
++++ b/games/warcraft-3/game/g_metadata.c
+@@ -2476,6 +2476,58 @@ static bool G_MapModelExists(cstring_t path) {
+     return true;
+ }
+ 
++/* Reforged-era SLKs retain gameplay columns but move classic model art into
++ * separate skin INIs. Apply only to rows lacking an authored model, preserving
++ * classic data and map-local overrides, which are applied later. */
++static void G_ApplyModernScenerySkins(void) {
++    stbIniCache_t skins = {0};
++    if (Stb_IniCacheLoad(&skins, "Doodads\\DoodadSkins.txt")) {
++        FOR_LOOP(i, g_DoodadsCount) {
++            Doodads_t *row = &g_Doodads[i];
++            char id[5] = {0};
++            cstring_t file, value;
++            if (row->file && *row->file) continue;
++            memcpy(id, &row->id, 4);
++            file = Stb_IniCacheFind(&skins, id, "file");
++            if (!file || !*file || !strcmp(file, "_")) continue;
++            free((void *)row->file);
++            row->file = strdup(file);
++            if ((value = Stb_IniCacheFind(&skins, id, "numVar"))) row->numVar = atoi(value);
++            if ((value = Stb_IniCacheFind(&skins, id, "fixedRot"))) row->fixedRot = atof(value);
++            if ((value = Stb_IniCacheFind(&skins, id, "defScale"))) row->defScale = atof(value);
++        }
++    }
++    Stb_IniCacheFree(&skins);
++    if (Stb_IniCacheLoad(&skins, "Units\\DestructableSkin.txt")) {
++        FOR_LOOP(i, g_DestructableDataCount) {
++            DestructableData_t *row = &g_DestructableData[i];
++            char id[5] = {0};
++            cstring_t file, value;
++            if (row->file && *row->file) continue;
++            memcpy(id, &row->id, 4);
++            file = Stb_IniCacheFind(&skins, id, "file");
++            if (!file || !*file || !strcmp(file, "_")) continue;
++            free((void *)row->file);
++            row->file = strdup(file);
++            if ((value = Stb_IniCacheFind(&skins, id, "numVar"))) row->numVar = atoi(value);
++            if (!(row->textureFile && *row->textureFile) && (value = Stb_IniCacheFind(&skins, id, "texFile"))) {
++                free((void *)row->textureFile);
++                row->textureFile = strdup(value);
++            }
++            if (!(row->texID && *row->texID) && (value = Stb_IniCacheFind(&skins, id, "texID"))) {
++                free((void *)row->texID);
++                row->texID = strdup(value);
++            }
++            if (!(row->shadow && *row->shadow) && (value = Stb_IniCacheFind(&skins, id, "shadow"))) {
++                free((void *)row->shadow);
++                row->shadow = strdup(value);
++            }
++            if ((value = Stb_IniCacheFind(&skins, id, "selcircsize"))) row->selcircsize = atof(value);
++        }
++    }
++    Stb_IniCacheFree(&skins);
++}
++
+ static void G_ResolveUnitModelPaths(void) {
+     FOR_LOOP(i, g_UnitUICount) {
+         UnitUI_t *ui = &g_UnitUI[i];
+@@ -2533,6 +2585,7 @@ void InitUnitData(void) {
+             NormalizeWeaponTargetMasks(g_UnitWeapons, g_UnitWeaponsCount);
+         if (store->idx) FS_SLKBuildIndex(store->idx, *store->rows, *store->count, store->row_size);
+     }
++    G_ApplyModernScenerySkins();
+     NormalizeArmorTypes();
+     G_ResolveUnitModelPaths();
+     ability_data_generation++;
 diff --git a/games/warcraft-3/game/g_spawn.c b/games/warcraft-3/game/g_spawn.c
 index 7ddd6d3..1af7270 100644
 --- a/games/warcraft-3/game/g_spawn.c
@@ -1333,6 +1525,202 @@ index 7ddd6d3..1af7270 100644
      if (player < MAX_PLAYERS) {
          return player;
      }
+diff --git a/games/warcraft-3/game/hud/hud_cinematic.c b/games/warcraft-3/game/hud/hud_cinematic.c
+index 6b57f13..8018155 100644
+--- a/games/warcraft-3/game/hud/hud_cinematic.c
++++ b/games/warcraft-3/game/hud/hud_cinematic.c
+@@ -17,6 +17,8 @@
+ void UI_LoadHudCinematic(void) {
+     if (hud.cinematic.CinematicPanel) return;
+     CinematicPanel_Load(&hud.cinematic);
++    if (hud.cinematic.CinematicPanel)
++        UI_FillUnplacedHudGroup(UI_FindChildFrame(hud.cinematic.CinematicPanel, "CinematicPanelControlFrame"));
+     /* Cinematic letterbox chrome is presentation, not 4:3 gameplay HUD content.
+      * Keep portrait/text authored in the centered safe area, but let the top
+      * and bottom backdrops reach the physical widescreen edges. */
+@@ -264,6 +266,8 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+     gameClient_t *client;
+     gameClient_t *previous_client;
+     player_t *ps;
++    FRAMETYPE saved_cover_type = FT_FRAME;
++    bool preserve_hidden_anchor = false;
+ 
+     if (!ent || !ent->client) return;
+     client = ent->client;
+@@ -290,6 +294,16 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+     UI_SetHidden(hud.cinematic.CinematicSpeakerText, !has_speaker);
+     UI_SetHidden(hud.cinematic.CinematicDialogueText, !has_dialogue);
+ 
++    /* Subtitle text is anchored to the portrait cover even for scenes that
++     * have no portrait. A hidden frame is normally omitted from the wire tree,
++     * losing that anchor. Keep its geometry but suppress its artwork. */
++    if (!has_portrait && hud.cinematic.CinematicPortraitCover && (has_speaker || has_dialogue)) {
++        saved_cover_type = hud.cinematic.CinematicPortraitCover->Type;
++        hud.cinematic.CinematicPortraitCover->Type = FT_FRAME;
++        UI_SetHidden(hud.cinematic.CinematicPortraitCover, false);
++        preserve_hidden_anchor = true;
++    }
++
+     if (has_portrait) {
+         /* FT_PORTRAIT serialization reads Portrait.model; Texture.Image left the transmitted model at zero. */
+         UI_SetPortraitFrameModel(hud.cinematic.CinematicPortrait,
+@@ -311,5 +325,9 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+     previous_client = ui_current_client;
+     UI_SetCurrentClient(client);
+     UI_WriteLayout(ent, hud.cinematic.CinematicPanel, LAYER_CINEMATIC);
++    if (preserve_hidden_anchor) {
++        hud.cinematic.CinematicPortraitCover->Type = saved_cover_type;
++        UI_SetHidden(hud.cinematic.CinematicPortraitCover, true);
++    }
+     UI_SetCurrentClient(previous_client);
+ }
+diff --git a/games/warcraft-3/game/hud/hud_console.c b/games/warcraft-3/game/hud/hud_console.c
+index 0cad3eb..77ac0cd 100644
+--- a/games/warcraft-3/game/hud/hud_console.c
++++ b/games/warcraft-3/game/hud/hud_console.c
+@@ -262,6 +262,8 @@ void UI_LoadHudConsole(void) {
+     UI_EnsureFDF("UI\\FrameDef\\GlobalStrings.fdf");
+     if (!ConsoleUI_Load(&hud.console)) return;
+     UI_SetAllPoints(hud.console.ConsoleUI);
++    UI_FillUnplacedHudGroup(UI_FindChildFrame(hud.console.ConsoleUI, "ConsoleTopBar"));
++    UI_FillUnplacedHudGroup(UI_FindChildFrame(hud.console.ConsoleUI, "ConsoleBottomBarOverlay"));
+     UI_CollectConsoleWideChrome();
+     ResourceBar_Load(&hud.res);
+     UI_SetParent(hud.res.ResourceBarFrame, hud.console.ConsoleUI);
+diff --git a/games/warcraft-3/game/hud/hud_infopanel.c b/games/warcraft-3/game/hud/hud_infopanel.c
+index c6d9537..ec617aa 100644
+--- a/games/warcraft-3/game/hud/hud_infopanel.c
++++ b/games/warcraft-3/game/hud/hud_infopanel.c
+@@ -1295,7 +1295,7 @@ static void WriteInventoryTitle(void) {
+     frame.flags.type = FT_STRING;
+     frame.text = UI_GetString("INVENTORY");
+     frame.color = MAKE(color32_t, 252, 222, 18, 255);
+-    label.font = gi.FontIndex("Fonts\\FRIZQT__.TTF", 11);
++    label.font = gi.FontIndex(Theme_String("MasterFont", "Fonts\\FRIZQT__.TTF"), 11);
+     label.textalignx = FONT_JUSTIFYCENTER;
+     label.textaligny = FONT_JUSTIFYMIDDLE;
+     UI_SetFrameRect(&frame, 0.516f, 0.4684375f, 0.071f, 0.01125f);
+diff --git a/games/warcraft-3/game/hud/hud_utils.h b/games/warcraft-3/game/hud/hud_utils.h
+index 5449b9c..2907e8b 100644
+--- a/games/warcraft-3/game/hud/hud_utils.h
++++ b/games/warcraft-3/game/hud/hud_utils.h
+@@ -1,6 +1,15 @@
+ #ifndef hud_utils_h
+ #define hud_utils_h
+ 
++/* Some retail WC3 FDFs omit geometry for grouping frames even though their
++ * children anchor to the group's edges. Give only these named, unplaced HUD
++ * groups their parent bounds; preserve explicitly authored geometry. */
++static void UI_FillUnplacedHudGroup(frameDef_t *frame) {
++    if (!frame || !frame->Parent || frame->AnyPointsSet ||
++        frame->Width != 0.0f || frame->Height != 0.0f) return;
++    UI_SetAllPoints(frame);
++}
++
+ /* Missing authored text is represented by an empty, bounded HUD string. */
+ static void UI_CopyString(string_t out, uint32_t size, cstring_t text) {
+     if (out && size) snprintf(out, size, "%s", text ? text : "");
+diff --git a/games/warcraft-3/game/tests/t_canvas.c b/games/warcraft-3/game/tests/t_canvas.c
+index d7466f2..3b5f8bd 100644
+--- a/games/warcraft-3/game/tests/t_canvas.c
++++ b/games/warcraft-3/game/tests/t_canvas.c
+@@ -5,6 +5,7 @@
+ #include "shared/test.h"
+ #include "../g_local.h"
+ #include "../hud/hud_local.h"
++#include "../hud/hud_utils.h"
+ 
+ bool run_test_jass(cstring_t src);
+ 
+@@ -12,6 +13,7 @@ typedef struct {
+     PATHSTR images[MAX_IMAGES];
+     uint32_t tiles, wide_tiles, console_layouts, unicasts;
+     char cinematic_texture_path[PATH_MAX];
++    uint32_t subtitle_anchor;
+     int32_t layer;
+     bool layer_pending, in_console;
+     stbIniCache_t saved_theme;
+@@ -64,6 +66,8 @@ static void canvas_write(pfWriteType_t type, void const *value) {
+     }
+     if (type != PF_UIFRAME || (!cap.in_console && cap.layer != LAYER_CINEMATIC)) return;
+     uiFrame_t const *frame = value;
++    if (cap.layer == LAYER_CINEMATIC && frame->text && !strcmp(frame->text, "TEST_SPEAKER"))
++        cap.subtitle_anchor = frame->points.x[FPP_MIN].relativeTo;
+     if (!cap.in_console && frame->flags.type == FT_TEXTURE && frame->tex.index < MAX_IMAGES) {
+         snprintf(cap.cinematic_texture_path, sizeof(cap.cinematic_texture_path), "%s", cap.images[frame->tex.index]);
+         return;
+@@ -81,6 +85,29 @@ static void canvas_reset_counts(void) {
+     cap.in_console = false;
+     cap.layer_pending = false;
+     cap.cinematic_texture_path[0] = '\0';
++    cap.subtitle_anchor = 0;
++}
++
++TEST(wc3_canvas, only_unplaced_hud_groups_fill_parent) {
++    frameDef_t parent = { 0 }, group = { 0 };
++    UI_InitFrame(&parent, FT_FRAME);
++    UI_InitFrame(&group, FT_SIMPLEFRAME);
++    group.Parent = &parent;
++    UI_FillUnplacedHudGroup(&group);
++    T_ASSERT(group.Points.x[FPP_MIN].used && group.Points.x[FPP_MAX].used);
++    T_ASSERT(group.Points.y[FPP_MIN].used && group.Points.y[FPP_MAX].used);
++    T_NULL(group.Points.x[FPP_MAX].relativeTo);
++    UI_InitFrame(&group, FT_SIMPLEFRAME);
++    group.Parent = &parent;
++    group.Width = 0.1f;
++    UI_FillUnplacedHudGroup(&group);
++    T_ASSERT(!group.AnyPointsSet);
++    T_FEQ(group.Width, 0.1f, 0.00001f);
++    UI_InitFrame(&group, FT_SIMPLEFRAME);
++    group.Parent = &parent;
++    UI_SetPoint(&group, FRAMEPOINT_TOPLEFT, &parent, FRAMEPOINT_TOPLEFT, 0.01f, 0.0f);
++    UI_FillUnplacedHudGroup(&group);
++    T_ASSERT(!group.Points.x[FPP_MAX].used && !group.Points.y[FPP_MAX].used);
+ }
+ 
+ /* The fixture archive carries the retail 1.30 ConsoleUI.fdf plus ResourceBar/UpperButtonBar and a skin with
+@@ -236,6 +263,41 @@ TEST(wc3_canvas, cinematic_layer_restores_previous_skin_context) {
+     canvas_teardown();
+ }
+ 
++TEST(wc3_canvas, cinematic_text_retains_hidden_portrait_anchor) {
++    gameClient_t client = { 0 };
++    edict_t ent = { 0 };
++    frameDef_t *root, *scene, *cover, *speaker;
++    uint32_t cover_number;
++    canvas_setup();
++    root = UI_Spawn(FT_FRAME, NULL);
++    scene = UI_Spawn(FT_FRAME, root);
++    cover = UI_Spawn(FT_BACKDROP, scene);
++    speaker = UI_Spawn(FT_TEXT, scene);
++    T_NOT_NULL(root); T_NOT_NULL(scene); T_NOT_NULL(cover); T_NOT_NULL(speaker);
++    UI_SetAllPoints(root);
++    UI_SetAllPoints(scene);
++    UI_SetSize(cover, 0.144f, 0.144f);
++    UI_SetPoint(cover, FRAMEPOINT_BOTTOMLEFT, root, FRAMEPOINT_BOTTOMLEFT, 0, 0);
++    UI_SetPoint(speaker, FRAMEPOINT_TOPLEFT, cover, FRAMEPOINT_TOPRIGHT, 0.015f, -0.035f);
++    hud.cinematic.CinematicPanel = root;
++    hud.cinematic.CinematicScenePanel = scene;
++    hud.cinematic.CinematicPortraitCover = cover;
++    hud.cinematic.CinematicSpeakerText = speaker;
++    ent.client = &client;
++    client.ps.texts[PLAYERTEXT_SPEAKER] = "TEST_SPEAKER";
++    client.ps.cinematic_portrait = 0;
++    canvas_reset_counts();
++    UI_WriteCinematicLayer(&ent);
++    cover_number = UI_GetWrittenFrameNumber(cover);
++    T_ASSERT(cover_number != 0);
++    T_EQ(cap.subtitle_anchor, cover_number);
++    T_ASSERT(cover->hidden);
++    T_EQ(cover->Type, FT_BACKDROP);
++    memset(&hud.cinematic, 0, sizeof(hud.cinematic));
++    UI_FreeFrameTree(root);
++    canvas_teardown();
++}
++
+ TEST(wc3_canvas, console_write_authors_extension_tiles_for_wide_clients_only) {
+     edict_t *ent = &g_edicts[0];
+     gameClient_t *client = ent->client;
 diff --git a/games/warcraft-3/game/tests/t_jass_map.c b/games/warcraft-3/game/tests/t_jass_map.c
 index 4c10baf..1ebccc6 100644
 --- a/games/warcraft-3/game/tests/t_jass_map.c
@@ -1638,6 +2026,21 @@ index ef58760..3b29fb2 100644
  #define WATER(INDEX) \
  MakeColor(color[INDEX], LerpNumber(color[INDEX], 1, 0.25f), LerpNumber(color[INDEX], 1, 0.5f), 1)
  
+diff --git a/games/warcraft-3/sheet/sheet.c b/games/warcraft-3/sheet/sheet.c
+index 351e268..29ea746 100644
+--- a/games/warcraft-3/sheet/sheet.c
++++ b/games/warcraft-3/sheet/sheet.c
+@@ -297,6 +297,10 @@ static sheetTable_t *FS_ParseINI_Buffer(cstring_t buffer) {
+     table->rows = rows;
+ 
+     p = buffer; end = buffer + size;
++    /* Localized/retail INI data can start with UTF-8 BOM. Do not discard the
++     * first section header as an unknown text line. */
++    if (size >= 3 && (unsigned char)p[0] == 0xef &&
++        (unsigned char)p[1] == 0xbb && (unsigned char)p[2] == 0xbf) p += 3;
+     while (p < end) {
+         while (p < end && isspace((unsigned char)*p)) p++;
+         if (p >= end) break;
 diff --git a/games/warcraft-3/tests/resources-src/Scripts/common.j b/games/warcraft-3/tests/resources-src/Scripts/common.j
 index 92a290a..8d3f5b3 100644
 --- a/games/warcraft-3/tests/resources-src/Scripts/common.j

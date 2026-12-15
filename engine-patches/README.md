@@ -6,6 +6,8 @@ The patch adds bounded parsing for W3I v39, W3E v12 terrain, object format v3, a
 
 When specific optional console overlays or the cinematic panel background are absent, the renderer uses transparency instead of a missing-texture checkerboard. Existing files and other missing textures keep their usual behavior. A browser test confirmed the cinematic stripe disappeared; the post-cinematic HUD overlay still needs testing on an actual player system.
 
+Modern scenery skin tables supply missing tree, rock and doodad model paths; local portraits are fetched when shown. The inventory title uses the active theme font, and several unplaced console groups use their parent bounds. In a private browser test of the prologue, trees, rocks, torches and a building appeared, Thrall's portrait file was fetched, and cinematic subtitles moved to the lower panel. The portrait itself and the post-cinematic HUD were not confirmed, and the portrait frame still rendered incorrectly. Restoring scene objects increases loading and rendering work.
+
 Private testing parsed W3I and placement data from 79 campaign maps, 208 object files, and W3E terrain from 408 maps. In a browser smoke test the first prologue progressed through Russian dialogue to its objective and HUD; terrain rendering improved, but some cliff textures and UI images were missing and the world view was black after the cinematic. Controls and completion were not confirmed. Other game scripts, cinematic videos, sounds and network play may still be incomplete.
 
 ## Synthetic parser checks
@@ -17,6 +19,9 @@ python3 engine-patches/tests/test_w3i_object.py /path/to/open-realm
 python3 engine-patches/tests/regression.py /path/to/open-realm
 python3 engine-patches/tests/test_w3e_portable.py /path/to/open-realm
 cc -I/path/to/open-realm engine-patches/tests/test_optional_ui.c -o /tmp/wc3-test-optional-ui && /tmp/wc3-test-optional-ui
+python3 engine-patches/tests/test_scenery.py /path/to/open-realm
+python3 engine-patches/tests/test_inventory_font.py /path/to/open-realm/games/warcraft-3/game/hud/hud_infopanel.c
+cc -O0 -ffunction-sections -fdata-sections -Iengine-patches/tests/stubs -I/path/to/open-realm/games/warcraft-3 -I/path/to/open-realm engine-patches/tests/test_portrait.c -Wl,--gc-sections -o /tmp/wc3-test-portrait && /tmp/wc3-test-portrait
 ```
 
 The tests generate their own input; they do not need Warcraft III files.
