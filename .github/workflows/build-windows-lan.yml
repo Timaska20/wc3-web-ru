@@ -22,6 +22,7 @@ jobs:
           install: >-
             git
             make
+            diffutils
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-libepoxy
@@ -44,14 +45,20 @@ jobs:
             git -C engine-src apply --check "$root/$patch"
             git -C engine-src apply "$root/$patch"
           done
-          make -C engine-src BUILD=release -j2 build
+          make -C engine-src BUILD=release -j2 openwarcraft3 install-share
           mkdir -p artifact
           cp engine-src/build/bin/openwarcraft3.exe artifact/
           cp engine-src/build/lib/*.dll artifact/
           cp -R engine-src/build/share artifact/
           cp engine-src/LICENSE artifact/LICENSE-openrealm.txt
           cp wc3-wasm-src/LICENSE artifact/LICENSE-wc3-wasm.txt
-          bash engine-src/dist-scripts/windows/bundle_mingw_dlls.sh artifact engine-src/build/bin/openwarcraft3.exe engine-src/build/lib/*.dll
+          # MSYS2 currently supplies libz-1.dll; the upstream helper expects the
+          # older zlib1.dll. Keep the actual imported name and retain closure checks.
+          helper=engine-src/dist-scripts/windows/bundle_mingw_dlls.sh
+          rg_pattern='s/sdl2.dll zlib1.dll libepoxy-0.dll/sdl2.dll libz-1.dll libepoxy-0.dll/'
+          grep -q 'sdl2.dll zlib1.dll libepoxy-0.dll' "$helper"
+          sed -i "$rg_pattern" "$helper"
+          bash "$helper" artifact engine-src/build/bin/openwarcraft3.exe engine-src/build/lib/*.dll
           sha256sum artifact/*.{exe,dll} > artifact/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
