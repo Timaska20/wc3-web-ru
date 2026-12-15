@@ -16,6 +16,21 @@ index 6ad3fc3..174da94 100644
  4. **Client** (`cl_parse.c`) decodes the packet, resolves configstring path and entity-relative origin, then calls `S_PlaySoundPacket`.
  5. `S_PlaySoundPacket` loads and normalizes the WAV or MP3 from the MPQ, then mixes it with the packet's volume and attenuation.
  
+diff --git a/client/cl_cinematic_cover.h b/client/cl_cinematic_cover.h
+new file mode 100644
+index 0000000..f59574b
+--- /dev/null
++++ b/client/cl_cinematic_cover.h
+@@ -0,0 +1,9 @@
++#pragma once
++
++/* Legacy WC3 border textures are eight equal vertical edge pieces. They are
++ * not valid full-frame art for the optional HD portrait cover. This rule is
++ * limited to the tagged frame; an HD square cover and other atlas consumers are
++ * rendered normally. Unknown sizes are deliberately left unchanged. */
++static inline bool SCR_SkipClassicCinematicAtlas(uint32_t flags, uint32_t width, uint32_t height) {
++    return (flags & UIFLAG_CINEMATIC_HD_COVER) && height && width / height == 8 && width % height == 0;
++}
 diff --git a/client/cl_configstrings.c b/client/cl_configstrings.c
 index 11e267b..25aaabf 100644
 --- a/client/cl_configstrings.c
@@ -186,10 +201,37 @@ index 0000000..6ac9cff
 +    return length > 0 && (size_t)length < out_size;
 +}
 diff --git a/client/cl_scrn.c b/client/cl_scrn.c
-index 94ff3d5..bacce2c 100644
+index 94ff3d5..948da4f 100644
 --- a/client/cl_scrn.c
 +++ b/client/cl_scrn.c
-@@ -950,7 +950,7 @@ void SCR_LayoutDrawPortrait(uiFrame_t const *frame, rect_t const *screen) {
+@@ -1,6 +1,7 @@
+ #include "client.h"
+ #include "menu_text_input.h"
+ #include "ui_layout.h"
++#include "cl_cinematic_cover.h"
+ #include <ctype.h>
+ #include <SDL2/SDL.h>
+ 
+@@ -529,6 +530,18 @@ void SCR_LayoutDrawBackdrop2(uiFrame_t const *frame, rect_t const *screen, uiBac
+ }
+ 
+ void SCR_LayoutDrawBackdrop(uiFrame_t const *frame, rect_t const *screen) {
++    if ((frame->flagsvalue & UIFLAG_CINEMATIC_HD_COVER) && frame->buffer.data &&
++        frame->buffer.size >= sizeof(uiBackdrop_t) && re.GetTextureSize) {
++        uiBackdrop_t const *bd = frame->buffer.data;
++        texture_t const *background = SCR_LayoutPic(bd->Background);
++        if (background) {
++            size2_t size = re.GetTextureSize(background);
++            /* Classic cinematic-border art is an eight-strip edge atlas, not
++             * an HD portrait-cover image. The normal classic cover remains. */
++            if (SCR_SkipClassicCinematicAtlas(frame->flagsvalue, size.width, size.height))
++                return;
++        }
++    }
+     SCR_LayoutDrawBackdrop2(frame, screen, frame->buffer.data);
+ }
+ 
+@@ -950,7 +963,7 @@ void SCR_LayoutDrawPortrait(uiFrame_t const *frame, rect_t const *screen) {
          screen->h / UI_BASE_HEIGHT
      };
      uint32_t const model_index = frame->tex.index;
@@ -210,6 +252,27 @@ index c1a7335..0223c97 100644
  void CL_UpdateConfigString(uint32_t index, cstring_t olds);
  void CL_RestartRefresh(void);
  // cl_parse.c
+diff --git a/common/shared.h b/common/shared.h
+index bbe2c5e..fcbd3c5 100644
+--- a/common/shared.h
++++ b/common/shared.h
+@@ -1058,6 +1058,7 @@ typedef enum {
+ #define UIFLAG_EXTEND_WIDESCREEN_X (1 << 13) // flag bit; client expands this frame horizontally across the full UI canvas
+ #define UIFLAG_SPRITE_OVERLAY (1 << 16) // flag bit; draws an authored sprite after the containing layout artwork
+ #define UIFLAG_TEXTURE_OVERLAY (1 << 19) // flag bit; draws a texture after the containing layout artwork
++#define UIFLAG_CINEMATIC_HD_COVER (1u << 21) // FT_BACKDROP: optional HD portrait cover, suppress classic strip atlases
+ #define UIFLAG_MINIMAP_PREVIEW (1 << 15) // flag bit; frame text names a static map preview; excludes fog, camera and input
+ #define UIFLAG_ALERT_RED_PULSE (1 << 14) // flag bit; command-button art pulses red until frame.value absolute milliseconds; used for transient alerts
+ /* Generic disabled-control state carried in the high bits of uiFrame_t.flagsvalue.
+@@ -1069,7 +1070,7 @@ typedef enum {
+     (UIFLAG_RADIAL_SHADE op UIFLAG_SIZE_TO_CONTENT op UIFLAG_ALTERNATE_ACTIVE op \
+      UIFLAG_SPRITE_STAT_SEQUENCE op UIFLAG_EXTEND_WIDESCREEN_X op UIFLAG_ALERT_RED_PULSE op \
+      UIFLAG_MINIMAP_PREVIEW op UIFLAG_SPRITE_OVERLAY op UIFLAG_ABILITY_ENGAGED op \
+-     UIFLAG_ORDER_QUEUEABLE op UIFLAG_TEXTURE_OVERLAY op UIFRAME_DISABLED)
++     UIFLAG_ORDER_QUEUEABLE op UIFLAG_TEXTURE_OVERLAY op UIFRAME_DISABLED op UIFLAG_CINEMATIC_HD_COVER)
+ _Static_assert(UIFLAG_SHARED_BITS(+) == UIFLAG_SHARED_BITS(|), "UIFLAG_* bits overlap");
+ _Static_assert((UIFLAG_SHARED_BITS(|) & ((1 << 9) - 1)) == 0, "UIFLAG_* bits collide with FDF state bits 0..8");
+ 
 diff --git a/common/w3e_vertex.h b/common/w3e_vertex.h
 new file mode 100644
 index 0000000..e8df71a
@@ -1431,10 +1494,18 @@ index 0fc2070..cb893c9 100644
      player_t *player = jass_checkhandle(j, 1, "player");
      if (player) PLAYER_CLIENT(player)->jass.race_selectable = jass_checkboolean(j, 2);
 diff --git a/games/warcraft-3/game/g_metadata.c b/games/warcraft-3/game/g_metadata.c
-index 7506f63..2f6977e 100644
+index 7506f63..3bea96d 100644
 --- a/games/warcraft-3/game/g_metadata.c
 +++ b/games/warcraft-3/game/g_metadata.c
-@@ -2476,6 +2476,58 @@ static bool G_MapModelExists(cstring_t path) {
+@@ -1,6 +1,7 @@
+ #include "g_local.h"
+ #include "common/stb_slk.h"
+ #include "g_unitrow.h"
++#include "g_unit_skin_path.h"
+ 
+ cstring_t config_files[] = {
+     "UI\\WorldEditGameStrings.txt",
+@@ -2476,6 +2477,58 @@ static bool G_MapModelExists(cstring_t path) {
      return true;
  }
  
@@ -1493,10 +1564,21 @@ index 7506f63..2f6977e 100644
  static void G_ResolveUnitModelPaths(void) {
      FOR_LOOP(i, g_UnitUICount) {
          UnitUI_t *ui = &g_UnitUI[i];
-@@ -2533,6 +2585,7 @@ void InitUnitData(void) {
+@@ -2522,7 +2575,6 @@ void InitUnitData(void) {
+     }
+     Stb_IniCacheLoadFiles(&profile_ini, profile_files);
+     g_UnitProfileCount = Stb_IniDecode(&profile_ini, profile_schema, (void **)&g_UnitProfile, sizeof(*g_UnitProfile));
+-    Stb_IniCacheFree(&profile_ini);
+     FS_SLKBuildIndex(&profile_idx, g_UnitProfile, g_UnitProfileCount, sizeof(*g_UnitProfile));
+ 
+     FOR_LOOP(i, sizeof(slk_stores) / sizeof(*slk_stores)) {
+@@ -2533,6 +2585,10 @@ void InitUnitData(void) {
              NormalizeWeaponTargetMasks(g_UnitWeapons, g_UnitWeaponsCount);
          if (store->idx) FS_SLKBuildIndex(store->idx, *store->rows, *store->count, store->row_size);
      }
++    FOR_LOOP(i, g_UnitUICount)
++        G_ApplyUnitSkinModelPath(&profile_ini, g_UnitUI[i].id, &g_UnitUI[i].modelFile);
++    Stb_IniCacheFree(&profile_ini);
 +    G_ApplyModernScenerySkins();
      NormalizeArmorTypes();
      G_ResolveUnitModelPaths();
@@ -1525,20 +1607,61 @@ index 7ddd6d3..1af7270 100644
      if (player < MAX_PLAYERS) {
          return player;
      }
+diff --git a/games/warcraft-3/game/g_unit_skin_path.h b/games/warcraft-3/game/g_unit_skin_path.h
+new file mode 100644
+index 0000000..776d2c3
+--- /dev/null
++++ b/games/warcraft-3/game/g_unit_skin_path.h
+@@ -0,0 +1,18 @@
++#pragma once
++
++/* Modern installations put missing UnitUI model paths in UnitSkin.txt.  Do
++ * not replace an authored SLK path; map-local overrides are applied later. */
++static bool G_ApplyUnitSkinModelPath(stbIniCache_t const *profiles, uint32_t id, cstring_t *model) {
++    char key[5] = {0};
++    cstring_t path;
++    char *copy;
++    if (!profiles || !model || (*model && **model)) return false;
++    memcpy(key, &id, 4);
++    path = Stb_IniCacheFind(profiles, key, "file");
++    if (!path || !*path || !strcmp(path, "_")) return false;
++    copy = strdup(path);
++    if (!copy) return false;
++    free((void *)*model);
++    *model = copy;
++    return true;
++}
+diff --git a/games/warcraft-3/game/hud/hud.c b/games/warcraft-3/game/hud/hud.c
+index 3b28fd8..9e4c877 100644
+--- a/games/warcraft-3/game/hud/hud.c
++++ b/games/warcraft-3/game/hud/hud.c
+@@ -91,7 +91,7 @@ static void UI_CopyFrameBase(uiFrame_t *dest, frameDef_t const *src) {
+     dest->tex.index2 = UI_LiveImage(src->Texture.Image2);
+     dest->flags.type = src->Type;
+     dest->flags.alphaMode = src->AlphaMode;
+-    dest->flagsvalue |= src->ui_flags & (UIFLAG_EXTEND_WIDESCREEN_X | UIFLAG_MINIMAP_PREVIEW);
++    dest->flagsvalue |= src->ui_flags & (UIFLAG_EXTEND_WIDESCREEN_X | UIFLAG_MINIMAP_PREVIEW | UIFLAG_CINEMATIC_HD_COVER);
+     if (src->disabled) dest->flagsvalue |= UIFRAME_DISABLED;
+     dest->textLength = src->TextLength;
+     dest->stat = src->Stat;
 diff --git a/games/warcraft-3/game/hud/hud_cinematic.c b/games/warcraft-3/game/hud/hud_cinematic.c
-index 6b57f13..8018155 100644
+index 6b57f13..8ea5766 100644
 --- a/games/warcraft-3/game/hud/hud_cinematic.c
 +++ b/games/warcraft-3/game/hud/hud_cinematic.c
-@@ -17,6 +17,8 @@
+@@ -17,6 +17,12 @@
  void UI_LoadHudCinematic(void) {
      if (hud.cinematic.CinematicPanel) return;
      CinematicPanel_Load(&hud.cinematic);
 +    if (hud.cinematic.CinematicPanel)
 +        UI_FillUnplacedHudGroup(UI_FindChildFrame(hud.cinematic.CinematicPanel, "CinematicPanelControlFrame"));
++    if (hud.cinematic.CinematicScenePanel) {
++        frameDef_t *hd_cover = UI_FindChildFrame(hud.cinematic.CinematicScenePanel, "HDCinematicPortraitCover");
++        if (hd_cover) hd_cover->ui_flags |= UIFLAG_CINEMATIC_HD_COVER;
++    }
      /* Cinematic letterbox chrome is presentation, not 4:3 gameplay HUD content.
       * Keep portrait/text authored in the centered safe area, but let the top
       * and bottom backdrops reach the physical widescreen edges. */
-@@ -264,6 +266,8 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+@@ -264,6 +270,8 @@ void UI_WriteCinematicLayer(edict_t *ent) {
      gameClient_t *client;
      gameClient_t *previous_client;
      player_t *ps;
@@ -1547,7 +1670,12 @@ index 6b57f13..8018155 100644
  
      if (!ent || !ent->client) return;
      client = ent->client;
-@@ -290,6 +294,16 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+@@ -287,9 +295,21 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+     UI_SetHidden(hud.cinematic.CinematicPortraitBackground, !has_portrait);
+     UI_SetHidden(hud.cinematic.CinematicPortrait, !has_portrait);
+     UI_SetHidden(hud.cinematic.CinematicPortraitCover, !has_portrait);
++    if (hud.cinematic.CinematicScenePanel)
++        UI_SetHidden(UI_FindChildFrame(hud.cinematic.CinematicScenePanel, "HDCinematicPortraitCover"), !has_portrait);
      UI_SetHidden(hud.cinematic.CinematicSpeakerText, !has_speaker);
      UI_SetHidden(hud.cinematic.CinematicDialogueText, !has_dialogue);
  
@@ -1564,7 +1692,7 @@ index 6b57f13..8018155 100644
      if (has_portrait) {
          /* FT_PORTRAIT serialization reads Portrait.model; Texture.Image left the transmitted model at zero. */
          UI_SetPortraitFrameModel(hud.cinematic.CinematicPortrait,
-@@ -311,5 +325,9 @@ void UI_WriteCinematicLayer(edict_t *ent) {
+@@ -311,5 +331,9 @@ void UI_WriteCinematicLayer(edict_t *ent) {
      previous_client = ui_current_client;
      UI_SetCurrentClient(client);
      UI_WriteLayout(ent, hud.cinematic.CinematicPanel, LAYER_CINEMATIC);
@@ -1621,7 +1749,7 @@ index 5449b9c..2907e8b 100644
  static void UI_CopyString(string_t out, uint32_t size, cstring_t text) {
      if (out && size) snprintf(out, size, "%s", text ? text : "");
 diff --git a/games/warcraft-3/game/tests/t_canvas.c b/games/warcraft-3/game/tests/t_canvas.c
-index d7466f2..3b5f8bd 100644
+index d7466f2..9e12d65 100644
 --- a/games/warcraft-3/game/tests/t_canvas.c
 +++ b/games/warcraft-3/game/tests/t_canvas.c
 @@ -5,6 +5,7 @@
@@ -1632,28 +1760,32 @@ index d7466f2..3b5f8bd 100644
  
  bool run_test_jass(cstring_t src);
  
-@@ -12,6 +13,7 @@ typedef struct {
+@@ -12,6 +13,8 @@ typedef struct {
      PATHSTR images[MAX_IMAGES];
      uint32_t tiles, wide_tiles, console_layouts, unicasts;
      char cinematic_texture_path[PATH_MAX];
 +    uint32_t subtitle_anchor;
++    uint32_t hd_cover_flags;
      int32_t layer;
      bool layer_pending, in_console;
      stbIniCache_t saved_theme;
-@@ -64,6 +66,8 @@ static void canvas_write(pfWriteType_t type, void const *value) {
+@@ -64,6 +67,10 @@ static void canvas_write(pfWriteType_t type, void const *value) {
      }
      if (type != PF_UIFRAME || (!cap.in_console && cap.layer != LAYER_CINEMATIC)) return;
      uiFrame_t const *frame = value;
++    if (cap.layer == LAYER_CINEMATIC && (frame->flagsvalue & UIFLAG_CINEMATIC_HD_COVER))
++        cap.hd_cover_flags = frame->flagsvalue;
 +    if (cap.layer == LAYER_CINEMATIC && frame->text && !strcmp(frame->text, "TEST_SPEAKER"))
 +        cap.subtitle_anchor = frame->points.x[FPP_MIN].relativeTo;
      if (!cap.in_console && frame->flags.type == FT_TEXTURE && frame->tex.index < MAX_IMAGES) {
          snprintf(cap.cinematic_texture_path, sizeof(cap.cinematic_texture_path), "%s", cap.images[frame->tex.index]);
          return;
-@@ -81,6 +85,29 @@ static void canvas_reset_counts(void) {
+@@ -81,6 +88,30 @@ static void canvas_reset_counts(void) {
      cap.in_console = false;
      cap.layer_pending = false;
      cap.cinematic_texture_path[0] = '\0';
 +    cap.subtitle_anchor = 0;
++    cap.hd_cover_flags = 0;
 +}
 +
 +TEST(wc3_canvas, only_unplaced_hud_groups_fill_parent) {
@@ -1679,7 +1811,7 @@ index d7466f2..3b5f8bd 100644
  }
  
  /* The fixture archive carries the retail 1.30 ConsoleUI.fdf plus ResourceBar/UpperButtonBar and a skin with
-@@ -236,6 +263,41 @@ TEST(wc3_canvas, cinematic_layer_restores_previous_skin_context) {
+@@ -236,6 +267,77 @@ TEST(wc3_canvas, cinematic_layer_restores_previous_skin_context) {
      canvas_teardown();
  }
  
@@ -1713,6 +1845,42 @@ index d7466f2..3b5f8bd 100644
 +    T_EQ(cap.subtitle_anchor, cover_number);
 +    T_ASSERT(cover->hidden);
 +    T_EQ(cover->Type, FT_BACKDROP);
++    memset(&hud.cinematic, 0, sizeof(hud.cinematic));
++    UI_FreeFrameTree(root);
++    canvas_teardown();
++}
++
++TEST(wc3_canvas, hd_cinematic_cover_follows_portrait_and_sets_client_tag) {
++    gameClient_t client = { 0 };
++    edict_t ent = { 0 };
++    frameDef_t *root, *scene, *cover, *hd, *portrait, *speaker;
++    canvas_setup();
++    root = UI_Spawn(FT_FRAME, NULL);
++    scene = UI_Spawn(FT_FRAME, root);
++    cover = UI_Spawn(FT_BACKDROP, scene);
++    hd = UI_Spawn(FT_BACKDROP, scene);
++    portrait = UI_Spawn(FT_PORTRAIT, scene);
++    speaker = UI_Spawn(FT_TEXT, scene);
++    T_NOT_NULL(root); T_NOT_NULL(scene); T_NOT_NULL(cover); T_NOT_NULL(hd); T_NOT_NULL(portrait); T_NOT_NULL(speaker);
++    snprintf(hd->Name, sizeof(hd->Name), "HDCinematicPortraitCover");
++    hd->ui_flags |= UIFLAG_CINEMATIC_HD_COVER;
++    hud.cinematic.CinematicPanel = root;
++    hud.cinematic.CinematicScenePanel = scene;
++    hud.cinematic.CinematicPortraitCover = cover;
++    hud.cinematic.CinematicPortrait = portrait;
++    hud.cinematic.CinematicSpeakerText = speaker;
++    ent.client = &client;
++    client.ps.texts[PLAYERTEXT_SPEAKER] = "TEST_SPEAKER";
++    client.ps.cinematic_portrait = 0;
++    canvas_reset_counts();
++    UI_WriteCinematicLayer(&ent);
++    T_ASSERT(hd->hidden);
++    T_EQ(cap.hd_cover_flags, 0);
++    client.ps.cinematic_portrait = 1;
++    canvas_reset_counts();
++    UI_WriteCinematicLayer(&ent);
++    T_ASSERT(!hd->hidden);
++    T_ASSERT(cap.hd_cover_flags & UIFLAG_CINEMATIC_HD_COVER);
 +    memset(&hud.cinematic, 0, sizeof(hud.cinematic));
 +    UI_FreeFrameTree(root);
 +    canvas_teardown();
@@ -2098,6 +2266,25 @@ index 92a290a..8d3f5b3 100644
  native CameraSetupSetField takes camerasetup whichSetup, camerafield whichField, real value, real duration returns nothing
  native CameraSetupGetField takes camerasetup whichSetup, camerafield whichField returns real
  native CameraSetupSetDestPosition takes camerasetup whichSetup, real x, real y, real duration returns nothing
+diff --git a/games/warcraft-3/tests/test_client_stubs.c b/games/warcraft-3/tests/test_client_stubs.c
+index 2985034..41d2d0d 100644
+--- a/games/warcraft-3/tests/test_client_stubs.c
++++ b/games/warcraft-3/tests/test_client_stubs.c
+@@ -13,6 +13,14 @@
+ 
+ #include "../../client/client.h"
+ 
++/* The standalone layout/net test binary has no host filesystem. */
++handle_t FS_ReadFile(cstring_t filename, uint32_t *size) {
++    (void)filename;
++    if (size) *size = 0;
++    return NULL;
++}
++void FS_FreeFile(void *data) { (void)data; }
++
+ struct client_state cl;
+ struct client_static cls;
+ refExport_t re;
 diff --git a/renderer/r_local.h b/renderer/r_local.h
 index 3b5bcb0..0ee9fd1 100644
 --- a/renderer/r_local.h
@@ -2189,6 +2376,46 @@ index 1d6ed79..b0a73d1 100644
      entry->streamed = false;
      entry->pinned = false;
      entry->generation = 0;
+diff --git a/tests/test_net.c b/tests/test_net.c
+index 25d6c30..9ad3613 100644
+--- a/tests/test_net.c
++++ b/tests/test_net.c
+@@ -56,6 +56,35 @@ void SCR_LayoutDrawScrollBar(uiFrame_t const *frame, rect_t const *screen);
+ void SCR_LayoutDrawStatusbar(uiFrame_t const *frame, rect_t const *screen);
+ void SCR_LayoutDrawSegmentedStatusbar(uiFrame_t const *frame, rect_t const *screen);
+ void SCR_LayoutDrawTexture(uiFrame_t const *frame, rect_t const *screen);
++void SCR_LayoutDrawBackdrop(uiFrame_t const *frame, rect_t const *screen);
++
++static size2_t cover_test_size;
++static uint32_t cover_test_draws;
++static size2_t cover_test_get_size(texture_t const *tex) { (void)tex; return cover_test_size; }
++static void cover_test_draw(drawBackdrop_t const *backdrop) { (void)backdrop; cover_test_draws++; }
++
++TEST(client_layout, classic_cinematic_atlas_is_not_drawn_as_hd_cover) {
++    uiBackdrop_t backdrop = { .Background = 1 };
++    uiFrame_t frame = { .flagsvalue = UIFLAG_CINEMATIC_HD_COVER };
++    rect_t screen = { 0, 0, 0.144f, 0.144f };
++    test_client_stubs_init();
++    cl.pics[1] = (texture_t *)(uintptr_t)1;
++    re.GetTextureSize = cover_test_get_size;
++    re.DrawBackdrop = cover_test_draw;
++    frame.buffer.data = &backdrop;
++    frame.buffer.size = sizeof(backdrop);
++    cover_test_draws = 0;
++    cover_test_size = (size2_t){ .width = 512, .height = 64 };
++    SCR_LayoutDrawBackdrop(&frame, &screen);
++    T_EQ(cover_test_draws, 0);
++    cover_test_size = (size2_t){ .width = 256, .height = 256 };
++    SCR_LayoutDrawBackdrop(&frame, &screen);
++    T_EQ(cover_test_draws, 1);
++    frame.flagsvalue = 0;
++    cover_test_size = (size2_t){ .width = 512, .height = 64 };
++    SCR_LayoutDrawBackdrop(&frame, &screen);
++    T_EQ(cover_test_draws, 2);
++}
+ void SCR_LayoutDrawTextArea(uiFrame_t const *frame, rect_t const *screen);
+ void SCR_LayoutDrawListBox(uiFrame_t const *frame, rect_t const *screen);
+ void SCR_LayoutDrawSprite(uiFrame_t const *frame, rect_t const *screen);
 diff --git a/tests/test_renderer_model.c b/tests/test_renderer_model.c
 index a44c813..f1077dd 100644
 --- a/tests/test_renderer_model.c
