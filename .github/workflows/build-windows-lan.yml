@@ -40,8 +40,9 @@ jobs:
           test "$(git -C engine-src rev-parse HEAD)" = e478da8156d8e7d0e36e9d9a84f79986c047cd22
           git -C engine-src -c user.name=builder -c user.email=builder@invalid am --quiet "$root"/wc3-wasm-src/patches/*.patch
           for patch in wc3-modern-maps.patch wc3-lan-casefold.patch wc3-udp-loopback.patch; do
-            git -C engine-src apply --check "$root/lan/windows/$patch"
-            git -C engine-src apply "$root/lan/windows/$patch"
+            git -C "$root" show "HEAD:lan/windows/$patch" > "$root/$patch"
+            git -C engine-src apply --check "$root/$patch"
+            git -C engine-src apply "$root/$patch"
           done
           make -C engine-src BUILD=release -j2 build
           mkdir -p artifact
